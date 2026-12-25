@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useBooking } from "../context/BookingContext";
 import {
   STAYS_DATA,
@@ -8,6 +8,8 @@ import {
 } from "../data/staysData";
 import StayCard from "../components/StayCard";
 import StayMap from "../components/StayMap";
+
+const PAGE_SIZE = 12;
 
 export default function ExplorePage() {
   const {
@@ -23,18 +25,51 @@ export default function ExplorePage() {
   } = useBooking();
 
   const [maxPriceUSD, setMaxPriceUSD] = useState(1000);
+  const [sortBy, setSortBy] = useState("recommended");
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [showMap, setShowMap] = useState(false);
 
-  const results = useMemo(
-    () =>
-      searchStays(STAYS_DATA, {
-        query: searchQuery,
-        category: activeCategory,
-        maxPriceUSD,
-        minGuests: guestsCount,
-      }),
-    [searchQuery, activeCategory, maxPriceUSD, guestsCount]
-  );
+  // Reset pagination whenever filters or sort change
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [searchQuery, activeCategory, maxPriceUSD, guestsCount, sortBy]);
+
+  const results = useMemo(() => {
+    const filtered = searchStays(STAYS_DATA, {
+      query: searchQuery,
+      category: activeCategory,
+      maxPriceUSD,
+      minGuests: guestsCount,
+    });
+
+    if (sortBy === "price-asc") {
+      return [...filtered].sort((a, b) => a.priceUSD - b.priceUSD);
+    }
+    if (sortBy === "price-desc") {
+      return [...filtered].sort((a, b) => b.priceUSD - a.priceUSD);
+    }
+    if (sortBy === "rating") {
+      return [...filtered].sort((a, b) => b.rating - a.rating);
+    }
+    return filtered;
+  }, [searchQuery, activeCategory, maxPriceUSD, guestsCount, sortBy]);
+
+  const visibleStays = results.slice(0, visibleCount);
+  const hasMore = visibleCount < results.length;
+
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    activeCategory !== "All" ||
+    maxPriceUSD < 1000 ||
+    guestsCount > 1;
+
+  const resetAllFilters = () => {
+    setSearchQuery("");
+    setActiveCategory("All");
+    setMaxPriceUSD(1000);
+    setGuestsCount(1);
+    setSortBy("recommended");
+  };
 
   const featuredMapStay = results[0] || STAYS_DATA[0];
   const conciergeWhatsApp = `https://wa.me/?text=${encodeURIComponent(
@@ -47,7 +82,9 @@ export default function ExplorePage() {
         <div className="explore-top-bar">
           <div>
             <p className="eyebrow">Global Curation Directory</p>
-            <h1 className="section-title">Explore Sanctuaries</h1>
+            <h1 className="section-title">
+              Explore Sanctuaries ({results.length})
+            </h1>
           </div>
 
           <div className="explore-toggles">
@@ -81,7 +118,7 @@ export default function ExplorePage() {
         {/* FILTER TOOLBAR */}
         <div className="explore-filter-bar">
           <div className="field-box" style={{ flex: 2 }}>
-            <label htmlFor="explore-search">Search Any Location or Property</label>
+            <label htmlFor="explore-search">Search Location or Property</label>
             <input
               id="explore-search"
               type="text"
@@ -106,13 +143,27 @@ export default function ExplorePage() {
           </div>
 
           <div className="field-box">
+            <label htmlFor="explore-sort">Sort By</label>
+            <select
+              id="explore-sort"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+            >
+              <option value="recommended">Recommended</option>
+              <option value="price-asc">Price: Low to High</option>
+              <option value="price-desc">Price: High to Low</option>
+              <option value="rating">Top Rated</option>
+            </select>
+          </div>
+
+          <div className="field-box">
             <label htmlFor="price-range">
               Max Nightly: {formatPrice(maxPriceUSD, currency)}
             </label>
             <input
               id="price-range"
               type="range"
-              min={250}
+              min={150}
               max={1000}
               step={50}
               value={maxPriceUSD}
@@ -121,17 +172,42 @@ export default function ExplorePage() {
           </div>
         </div>
 
-        <div className="filter-pills" style={{ marginBottom: "1.75rem" }}>
-          {CATEGORIES.map((cat) => (
+        {/* CATEGORY PILLS + ACTIVE FILTER CHIPS */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "0.75rem",
+            marginBottom: "1.5rem",
+          }}
+        >
+          <div className="filter-pills">
+            {CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={`filter-pill ${
+                  activeCategory === cat ? "active" : ""
+                }`}
+                onClick={() => setActiveCategory(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          {hasActiveFilters && (
             <button
-              key={cat}
               type="button"
-              className={`filter-pill ${activeCategory === cat ? "active" : ""}`}
-              onClick={() => setActiveCategory(cat)}
+              className="btn-ghost"
+              onClick={resetAllFilters}
+              style={{ fontSize: "0.8rem", padding: "0.4rem 0.9rem" }}
             >
-              {cat}
+              ✕ Clear Filters
             </button>
-          ))}
+          )}
         </div>
 
         {showMap && (
@@ -152,8 +228,8 @@ export default function ExplorePage() {
                 : "No stays match your current filters"}
             </h3>
             <p>
-              Our private concierge desk sources off-market villas in Nairobi,
-              Accra, Kigali, Lisbon, and 40+ cities within 2 hours.
+              Our private concierge desk sources off-market villas in 40+ cities
+              within 2 hours.
             </p>
             <div className="empty-actions">
               {searchQuery && (
@@ -169,23 +245,33 @@ export default function ExplorePage() {
               <button
                 type="button"
                 className="btn-ghost"
-                onClick={() => {
-                  setSearchQuery("");
-                  setActiveCategory("All");
-                  setMaxPriceUSD(1000);
-                  setGuestsCount(1);
-                }}
+                onClick={resetAllFilters}
               >
                 Reset All Filters
               </button>
             </div>
           </div>
         ) : (
-          <div className="stays-grid">
-            {results.map((stay) => (
-              <StayCard key={stay.id} stay={stay} />
-            ))}
-          </div>
+          <>
+            <div className="stays-grid">
+              {visibleStays.map((stay) => (
+                <StayCard key={stay.id} stay={stay} />
+              ))}
+            </div>
+
+            {hasMore && (
+              <div className="section-cta-center">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                >
+                  Show More Sanctuaries ({results.length - visibleCount}{" "}
+                  remaining)
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </section>

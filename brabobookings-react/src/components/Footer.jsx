@@ -42,10 +42,10 @@ export default function Footer() {
                 </Link>
               </li>
               <li>
-                <Link to="/explore">Coastal Villas</Link>
+                <Link to="/saved">Saved Wishlist</Link>
               </li>
               <li>
-                <Link to="/trips">Saved Itineraries</Link>
+                <Link to="/trips">My Trips</Link>
               </li>
             </ul>
           </div>
@@ -57,13 +57,13 @@ export default function Footer() {
                 <Link to="/auth">Member Sign In</Link>
               </li>
               <li>
-                <Link to="/auth">Create Traveler Profile</Link>
+                <Link to="/help">How Split-Pay Works</Link>
+              </li>
+              <li>
+                <Link to="/help">Cancellation &amp; Policies</Link>
               </li>
               <li>
                 <Link to="/trips">24/7 Concierge Desk</Link>
-              </li>
-              <li>
-                <Link to="/explore">Curation Standard</Link>
               </li>
             </ul>
           </div>
@@ -96,7 +96,7 @@ export default function Footer() {
             © 2026 Brabo Bookings Atelier · Curated Boutique Stays &amp; Holiday
             Packages
           </span>
-          <span>USD · NGN Direct Booking</span>
+          <span>USD · EUR Direct Booking</span>
         </div>
       </div>
     </footer>

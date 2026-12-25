@@ -4,7 +4,6 @@ import { useBooking } from "../context/BookingContext";
 
 export default function MobileBottomNav() {
   const { savedTrips, wishlistIds, user, setBookingMode } = useBooking();
-  const badgeCount = savedTrips.length + wishlistIds.length;
 
   return (
     <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
@@ -22,9 +21,16 @@ export default function MobileBottomNav() {
         <span>Explore</span>
       </NavLink>
 
+      <NavLink to="/saved" className="bottom-tab">
+        <span className="tab-icon">
+          ♡{wishlistIds.length > 0 && <em className="tab-dot">{wishlistIds.length}</em>}
+        </span>
+        <span>Saved</span>
+      </NavLink>
+
       <NavLink to="/trips" className="bottom-tab">
         <span className="tab-icon">
-          ♡{badgeCount > 0 && <em className="tab-dot">{badgeCount}</em>}
+          ✈{savedTrips.length > 0 && <em className="tab-dot">{savedTrips.length}</em>}
         </span>
         <span>Trips</span>
       </NavLink>

@@ -1,5 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from "react";
-import { calculateNights } from "../data/staysData";
+import React, {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useMemo,
+} from "react";
+import { STAYS_DATA, calculateNights } from "../data/staysData";
+import { api } from "../api";
 
 const BookingContext = createContext(null);
 
@@ -9,17 +16,33 @@ const KEYS = {
   trips: "brabo_trips_v2",
   wishlist: "brabo_wishlist_v2",
   user: "brabo_user_v2",
+  token: "brabo_token",
+};
+
+const getOffsetDate = (daysFromToday) => {
+  const d = new Date();
+  d.setDate(d.getDate() + daysFromToday);
+  return d.toISOString().slice(0, 10);
 };
 
 export function BookingProvider({ children }) {
-  const [currency, setCurrency] = useState(() => localStorage.getItem(KEYS.currency) || "USD");
-  const [bookingMode, setBookingMode] = useState(() => localStorage.getItem(KEYS.mode) || "stays");
+  // Live Stays from Neon PostgreSQL (with instant local fallback)
+  const [stays, setStays] = useState(STAYS_DATA);
+  const [staysLoading, setStaysLoading] = useState(true);
+  const [apiConnected, setApiConnected] = useState(false);
+
+  const [currency, setCurrency] = useState(
+    () => localStorage.getItem(KEYS.currency) || "USD"
+  );
+  const [bookingMode, setBookingMode] = useState(
+    () => localStorage.getItem(KEYS.mode) || "stays"
+  );
 
   // Universal Search & Trip Parameters
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
-  const [checkIn, setCheckIn] = useState("2026-12-20");
-  const [checkOut, setCheckOut] = useState("2026-12-24");
+  const [checkIn, setCheckIn] = useState(() => getOffsetDate(1));
+  const [checkOut, setCheckOut] = useState(() => getOffsetDate(5));
   const [guestsCount, setGuestsCount] = useState(2);
 
   // User, Saved Trips, Wishlist & Toast
@@ -52,10 +75,60 @@ export function BookingProvider({ children }) {
 
   const [toastMessage, setToastMessage] = useState("");
 
+  // 1. Fetch live stays from Express + Neon on app boot
+  useEffect(() => {
+    let active = true;
+    api
+      .getStays()
+      .then((data) => {
+        if (active && Array.isArray(data) && data.length > 0) {
+          setStays(data);
+          setApiConnected(true);
+        }
+      })
+      .catch(() => {
+        if (active) setApiConnected(false);
+      })
+      .finally(() => {
+        if (active) setStaysLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 2. Sync Trips & Wishlists from Neon whenever user is logged in
+  useEffect(() => {
+    if (!user || !localStorage.getItem(KEYS.token)) return;
+    let active = true;
+
+    Promise.all([api.getMyTrips(), api.getWishlist()])
+      .then(([tripsData, wishlistData]) => {
+        if (!active) return;
+        if (Array.isArray(tripsData)) setSavedTrips(tripsData);
+        if (Array.isArray(wishlistData)) setWishlistIds(wishlistData);
+      })
+      .catch(() => {
+        // Keep local cache if backend is offline
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  // 3. Persist state to localStorage
   useEffect(() => localStorage.setItem(KEYS.currency, currency), [currency]);
   useEffect(() => localStorage.setItem(KEYS.mode, bookingMode), [bookingMode]);
-  useEffect(() => localStorage.setItem(KEYS.trips, JSON.stringify(savedTrips)), [savedTrips]);
-  useEffect(() => localStorage.setItem(KEYS.wishlist, JSON.stringify(wishlistIds)), [wishlistIds]);
+  useEffect(
+    () => localStorage.setItem(KEYS.trips, JSON.stringify(savedTrips)),
+    [savedTrips]
+  );
+  useEffect(
+    () => localStorage.setItem(KEYS.wishlist, JSON.stringify(wishlistIds)),
+    [wishlistIds]
+  );
   useEffect(() => {
     if (user) localStorage.setItem(KEYS.user, JSON.stringify(user));
     else localStorage.removeItem(KEYS.user);
@@ -67,29 +140,138 @@ export function BookingProvider({ children }) {
     return () => clearTimeout(t);
   }, [toastMessage]);
 
-  const nights = useMemo(() => calculateNights(checkIn, checkOut), [checkIn, checkOut]);
+  const nights = useMemo(
+    () => calculateNights(checkIn, checkOut),
+    [checkIn, checkOut]
+  );
 
+  // ==================== AUTH ACTIONS ====================
+  const registerUser = async ({ name, email, password, whatsapp = "" }) => {
+    const { user: newUser, token } = await api.register({
+      name,
+      email,
+      password,
+      whatsapp,
+    });
+    localStorage.setItem(KEYS.token, token);
+    setUser(newUser);
+    setToastMessage(`Welcome to Brabo, ${newUser.name}!`);
+    return newUser;
+  };
+
+  const loginUser = async ({ email, password }) => {
+    const { user: loggedInUser, token } = await api.login({ email, password });
+    localStorage.setItem(KEYS.token, token);
+    setUser(loggedInUser);
+    setToastMessage(`Welcome back, ${loggedInUser.name}`);
+    return loggedInUser;
+  };
+
+  const loginWithGoogle = async (credential, mode = "login") => {
+    const { user: googleUser, token } = await api.googleLogin(credential, mode);
+    localStorage.setItem(KEYS.token, token);
+    setUser(googleUser);
+    setToastMessage(
+      mode === "signup"
+        ? `Welcome to Brabo, ${googleUser.name}!`
+        : `Welcome back, ${googleUser.name}`
+    );
+    return googleUser;
+  };
+
+  const logoutUser = () => {
+    localStorage.removeItem(KEYS.token);
+    setUser(null);
+    setToastMessage("Signed out");
+  };
+
+  // ==================== WISHLIST ACTIONS ====================
   const toggleWishlist = (stayId) => {
     setWishlistIds((prev) => {
       const exists = prev.includes(stayId);
-      setToastMessage(exists ? "Removed from saved stays" : "Saved to your wishlist");
+      setToastMessage(
+        exists ? "Removed from saved stays" : "Saved to your wishlist"
+      );
       return exists ? prev.filter((id) => id !== stayId) : [...prev, stayId];
     });
+
+    if (user && localStorage.getItem(KEYS.token)) {
+      api.toggleWishlist(stayId).catch(() => {});
+    }
   };
 
+  const clearWishlist = () => {
+    setWishlistIds([]);
+    setToastMessage("Wishlist cleared");
+    if (user && localStorage.getItem(KEYS.token)) {
+      api.clearWishlist().catch(() => {});
+    }
+  };
+
+  // ==================== BOOKING ACTIONS ====================
   const addConfirmedTrip = (trip) => {
     setSavedTrips((prev) => [trip, ...prev]);
     setToastMessage(`Itinerary confirmed (${trip.bookingId})`);
   };
 
-  const removeTrip = (bookingId) => {
-    setSavedTrips((prev) => prev.filter((t) => t.bookingId !== bookingId));
-    setToastMessage("Itinerary removed");
+  const createBooking = async (bookingPayload, stayObj) => {
+    try {
+      const res = await api.createBooking({
+        ...bookingPayload,
+        userId: user?.id || null,
+      });
+
+      const confirmedTrip = {
+        ...bookingPayload,
+        bookingId: res.bookingId,
+        status: res.status === "group_hold" ? "48h Group Hold" : "Confirmed",
+        holdExpiresAt: res.holdExpiresAt,
+        stay: stayObj,
+      };
+
+      addConfirmedTrip(confirmedTrip);
+      return confirmedTrip;
+    } catch (err) {
+      // Surface real backend rejections (e.g., 409 double-booked dates)
+      if (err.message && !err.message.includes("Failed to fetch")) {
+        throw err;
+      }
+
+      // Fallback only if API server is actually offline
+      const fallbackId = `BRB-${Math.floor(100000 + Math.random() * 900000)}`;
+      const fallbackTrip = {
+        ...bookingPayload,
+        bookingId: fallbackId,
+        status:
+          bookingPayload.splitCount > 1 ? "48h Group Hold" : "Confirmed",
+        stay: stayObj,
+      };
+      addConfirmedTrip(fallbackTrip);
+      return fallbackTrip;
+    }
   };
+
+  const removeTrip = async (bookingId) => {
+    if (user && localStorage.getItem(KEYS.token)) {
+      try {
+        await api.cancelBooking(bookingId);
+      } catch {
+        // Continue local removal if already cancelled or offline
+      }
+    }
+    setSavedTrips((prev) => prev.filter((t) => t.bookingId !== bookingId));
+    setToastMessage("Reservation cancelled");
+  };
+
+  const getTripById = (bookingId) =>
+    savedTrips.find((t) => String(t.bookingId) === String(bookingId)) || null;
 
   return (
     <BookingContext.Provider
       value={{
+        stays,
+        staysLoading,
+        apiConnected,
         currency,
         setCurrency,
         bookingMode,
@@ -107,11 +289,18 @@ export function BookingProvider({ children }) {
         nights,
         user,
         setUser,
+        registerUser,
+        loginUser,
+        loginWithGoogle,
+        logoutUser,
         savedTrips,
         addConfirmedTrip,
+        createBooking,
         removeTrip,
+        getTripById,
         wishlistIds,
         toggleWishlist,
+        clearWishlist,
         toastMessage,
         setToastMessage,
       }}

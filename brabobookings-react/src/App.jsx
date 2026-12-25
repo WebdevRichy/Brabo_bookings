@@ -9,8 +9,13 @@ import HomePage from "./pages/HomePage";
 import ExplorePage from "./pages/ExplorePage";
 import StayDetailPage from "./pages/StayDetailPage";
 import CheckoutPage from "./pages/CheckoutPage";
+import ConfirmationPage from "./pages/ConfirmationPage";
 import TripsPage from "./pages/TripsPage";
+import SavedPage from "./pages/SavedPage";
+import HelpPage from "./pages/HelpPage";
 import AuthPage from "./pages/AuthPage";
+import NotFoundPage from "./pages/NotFoundPage";
+import SplitPayPage from "./pages/SplitPayPage";
 
 function AppShell() {
   const { toastMessage } = useBooking();
@@ -26,8 +31,13 @@ function AppShell() {
           <Route path="/explore" element={<ExplorePage />} />
           <Route path="/stay/:slug" element={<StayDetailPage />} />
           <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/confirmation/:bookingId" element={<ConfirmationPage />} />
           <Route path="/trips" element={<TripsPage />} />
+          <Route path="/saved" element={<SavedPage />} />
+          <Route path="/help" element={<HelpPage />} />
           <Route path="/auth" element={<AuthPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+          <Route path="/split/:bookingId" element={<SplitPayPage />} />
         </Routes>
       </main>
 

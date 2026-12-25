@@ -1,0 +1,725 @@
+import { OAuth2Client } from "google-auth-library";
+import express from "express";
+import cors from "cors";
+import dotenv from "dotenv";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { pool } from "./db.js";
+
+dotenv.config();
+
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const app = express();
+const PORT = process.env.PORT || 5050;
+const JWT_SECRET = process.env.JWT_SECRET || "brabo_dev_secret";
+
+const allowedOrigins = (
+  process.env.ALLOWED_ORIGINS ||
+  "http://localhost:5173,http://127.0.0.1:5173,https://brabobookings.com,https://www.brabobookings.com"
+)
+  .split(",")
+  .map((o) => o.trim());
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    const isLocalNetwork =
+      origin && /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin);
+
+    if (!origin || allowedOrigins.includes(origin) || isLocalNetwork) {
+      return callback(null, true);
+    }
+    console.log("CORS blocked origin:", origin);
+    return callback(null, false);
+  },
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  credentials: true,
+};
+
+app.use(cors(corsOptions));
+app.use(express.json());
+
+// JWT Auth Middleware
+function requireAuth(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (!token) {
+    return res.status(401).json({ error: "Authentication required." });
+  }
+  try {
+    req.user = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
+    next();
+  } catch {
+    return res
+      .status(401)
+      .json({ error: "Session expired. Please sign in again." });
+  }
+}
+
+// Helper: format DB stay row to match React frontend shape
+function formatStay(row) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    location: row.location,
+    city: row.city,
+    country: row.country,
+    category: row.category,
+    maxGuests: row.max_guests,
+    bedrooms: row.bedrooms,
+    rating: Number(row.rating),
+    reviews: row.reviews,
+    priceUSD: row.price_usd,
+    packageFlightUSD: row.package_flight_usd,
+    arrivalAddonUSD: row.arrival_addon_usd,
+    badge: row.badge,
+    specs: row.specs,
+    description: row.description,
+    vibeNote: row.vibe_note,
+    wifiMbps: row.wifi_mbps,
+    powerBackup: row.power_backup,
+    bestSuite: row.best_suite,
+    coords: { lat: Number(row.lat), lng: Number(row.lng) },
+    amenities: row.amenities || [],
+    keywords: row.keywords || [],
+    image: row.image,
+    gallery: row.gallery || [],
+  };
+}
+
+// ==================== 1. HEALTH CHECK ====================
+app.get("/api/health", async (req, res) => {
+  try {
+    const result = await pool.query("SELECT NOW() AS server_time");
+    res.json({
+      status: "ok",
+      service: "brabobookings-api",
+      dbTime: result.rows[0].server_time,
+    });
+  } catch (err) {
+    res.status(500).json({ status: "error", message: err.message });
+  }
+});
+
+// ==================== 2. STAYS ROUTES ====================
+app.get("/api/stays", async (req, res) => {
+  try {
+    const {
+      query = "",
+      category = "All",
+      maxPrice = 2000,
+      minGuests = 1,
+    } = req.query;
+    const result = await pool.query("SELECT * FROM stays ORDER BY id ASC");
+    let stays = result.rows.map(formatStay);
+
+    const q = query.trim().toLowerCase();
+    stays = stays.filter((s) => {
+      const matchCat = category === "All" || s.category === category;
+      const matchPrice = s.priceUSD <= Number(maxPrice);
+      const matchGuests = s.maxGuests >= Number(minGuests);
+      if (!q) return matchCat && matchPrice && matchGuests;
+
+      const haystack = [
+        s.title,
+        s.location,
+        s.city,
+        s.country,
+        s.category,
+        ...s.keywords,
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      return matchCat && matchPrice && matchGuests && haystack.includes(q);
+    });
+
+    res.json(stays);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/stays/:slug", async (req, res) => {
+  try {
+    const result = await pool.query("SELECT * FROM stays WHERE slug = $1", [
+      req.params.slug,
+    ]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Stay not found" });
+    }
+    res.json(formatStay(result.rows[0]));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/stays/:id/booked-dates", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT check_in, check_out, status
+       FROM bookings
+       WHERE stay_id = $1
+         AND (
+           status = 'confirmed'
+           OR (status = 'group_hold' AND (hold_expires_at IS NULL OR hold_expires_at > NOW()))
+         )
+       ORDER BY check_in ASC`,
+      [req.params.id]
+    );
+
+    res.json(
+      result.rows.map((r) => ({
+        checkIn: String(r.check_in).slice(0, 10),
+        checkOut: String(r.check_out).slice(0, 10),
+        status: r.status,
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== 3. AUTH ROUTES ====================
+app.post("/api/auth/register", async (req, res) => {
+  try {
+    const { name, email, password, whatsapp = "" } = req.body;
+    if (!name || !email || !password) {
+      return res
+        .status(400)
+        .json({ error: "Name, email, and password are required." });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const result = await pool.query(
+      `INSERT INTO users (name, email, password_hash, whatsapp)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, name, email, whatsapp, preferences, created_at`,
+      [name, email.toLowerCase(), passwordHash, whatsapp]
+    );
+
+    const user = result.rows[0];
+    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
+    res.status(201).json({ user, token });
+  } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ error: "Email already registered." });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const result = await pool.query("SELECT * FROM users WHERE email = $1", [
+      email?.toLowerCase(),
+    ]);
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: "No account found with this email. Please sign up first.",
+      });
+    }
+
+    const user = result.rows[0];
+    if (user.password_hash === "GOOGLE_OAUTH_USER") {
+      return res.status(400).json({
+        error:
+          "This account uses Google Sign-In. Click 'Sign in with Google' instead.",
+      });
+    }
+
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: "Incorrect password." });
+    }
+
+    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
+    res.json({
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        whatsapp: user.whatsapp,
+        preferences: user.preferences,
+      },
+      token,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/auth/google", async (req, res) => {
+  try {
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(500).json({
+        error: "GOOGLE_CLIENT_ID is missing in brabobookings-api/.env",
+      });
+    }
+
+    const { credential, mode = "login" } = req.body;
+    if (!credential) {
+      return res.status(400).json({ error: "Missing Google credential." });
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID,
+    });
+
+    const payload = ticket.getPayload();
+    const email = payload.email.toLowerCase();
+    const name = payload.name || email.split("@")[0];
+
+    const result = await pool.query(
+      "SELECT id, name, email, whatsapp, preferences FROM users WHERE email = $1",
+      [email]
+    );
+
+    let user;
+    if (mode === "login") {
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          error:
+            "No account found for this Google email. Please switch to Sign Up first.",
+        });
+      }
+      user = result.rows[0];
+    } else {
+      if (result.rows.length > 0) {
+        return res.status(409).json({
+          error:
+            "An account with this Google email already exists. Please switch to Sign In.",
+        });
+      }
+      const insertRes = await pool.query(
+        `INSERT INTO users (name, email, password_hash, whatsapp)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, name, email, whatsapp, preferences`,
+        [name, email, "GOOGLE_OAUTH_USER", ""]
+      );
+      user = insertRes.rows[0];
+    }
+
+    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
+    res.json({ user, token });
+  } catch (err) {
+    console.error("Google auth error:", err.message);
+    res
+      .status(401)
+      .json({ error: err.message || "Google sign-in verification failed." });
+  }
+});
+
+// ==================== 4. BOOKINGS & SPLIT-PAY ROUTES ====================
+app.post("/api/bookings", async (req, res) => {
+  try {
+    const {
+      stayId,
+      userId = null,
+      guestName,
+      guestEmail,
+      guestWhatsapp = "",
+      arrivalNotes = "",
+      bookingMode = "stays",
+      checkIn,
+      checkOut,
+      guestsCount,
+      arrivalAddon = false,
+      currencyPaid = "USD",
+      splitCount = 1,
+      paymentRail = "stripe",
+    } = req.body;
+
+    // Reject past check-in dates or invalid ranges
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (!checkIn || !checkOut || checkIn < todayStr) {
+      return res
+        .status(400)
+        .json({ error: "Check-in date cannot be in the past." });
+    }
+    if (checkOut <= checkIn) {
+      return res
+        .status(400)
+        .json({ error: "Check-out date must be after check-in." });
+    }
+
+    // Prevent double-booking: check if requested dates overlap any active booking
+    const overlapRes = await pool.query(
+      `SELECT id, check_in, check_out
+       FROM bookings
+       WHERE stay_id = $1
+         AND (
+           status = 'confirmed'
+           OR (status = 'group_hold' AND (hold_expires_at IS NULL OR hold_expires_at > NOW()))
+         )
+         AND check_in < $3::date
+         AND check_out > $2::date
+       LIMIT 1`,
+      [stayId, checkIn, checkOut]
+    );
+
+    if (overlapRes.rows.length > 0) {
+      const conflict = overlapRes.rows[0];
+      return res.status(409).json({
+        error: `Those dates overlap an existing reservation (${String(
+          conflict.check_in
+        ).slice(0, 10)} → ${String(conflict.check_out).slice(
+          0,
+          10
+        )}). Please choose different dates.`,
+      });
+    }
+
+    // Fetch real stay pricing from Neon (never trust client-submitted totals)
+    const stayRes = await pool.query(
+      "SELECT price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1",
+      [stayId]
+    );
+    if (stayRes.rows.length === 0) {
+      return res.status(404).json({ error: "Stay not found." });
+    }
+
+    const stayRow = stayRes.rows[0];
+    const calcNights = Math.max(
+      1,
+      Math.round(
+        (new Date(checkOut) - new Date(checkIn)) / (1000 * 60 * 60 * 24)
+      )
+    );
+    const validSplit = [1, 2, 3, 4].includes(Number(splitCount))
+      ? Number(splitCount)
+      : 1;
+
+    const baseSubtotal = stayRow.price_usd * calcNights;
+    const flightCost =
+      bookingMode === "packages" ? stayRow.package_flight_usd : 0;
+    const arrivalCost = arrivalAddon ? stayRow.arrival_addon_usd : 0;
+    const preTax = baseSubtotal + flightCost + arrivalCost;
+    const serviceFee = Math.round(preTax * 0.08);
+    const verifiedTotalUSD = preTax + serviceFee;
+    const verifiedPerPersonUSD = Math.round(verifiedTotalUSD / validSplit);
+
+    const bookingId = `BRB-${Math.floor(100000 + Math.random() * 900000)}`;
+    const status = validSplit > 1 ? "group_hold" : "confirmed";
+    const holdExpiresAt =
+      validSplit > 1 ? new Date(Date.now() + 48 * 60 * 60 * 1000) : null;
+
+    await pool.query(
+      `INSERT INTO bookings (
+        id, user_id, stay_id, guest_name, guest_email, guest_whatsapp,
+        arrival_notes, booking_mode, check_in, check_out, nights,
+        guests_count, arrival_addon, total_usd, currency_paid,
+        split_count, per_person_usd, payment_rail, status, hold_expires_at
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20
+      )`,
+      [
+        bookingId,
+        userId,
+        stayId,
+        guestName,
+        guestEmail,
+        guestWhatsapp,
+        arrivalNotes,
+        bookingMode,
+        checkIn,
+        checkOut,
+        calcNights,
+        guestsCount,
+        arrivalAddon,
+        verifiedTotalUSD,
+        currencyPaid,
+        validSplit,
+        verifiedPerPersonUSD,
+        paymentRail,
+        status,
+        holdExpiresAt,
+      ]
+    );
+
+    if (validSplit > 1) {
+      for (let i = 0; i < validSplit; i++) {
+        const isLead = i === 0;
+        await pool.query(
+          `INSERT INTO split_payments (
+            booking_id, guest_name, guest_email, amount_usd, payment_rail, status, paid_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            bookingId,
+            isLead ? guestName : `Guest ${i + 1}`,
+            isLead ? guestEmail : null,
+            verifiedPerPersonUSD,
+            isLead ? paymentRail : null,
+            isLead ? "paid" : "pending",
+            isLead ? new Date() : null,
+          ]
+        );
+      }
+    }
+
+    res.status(201).json({ bookingId, status, holdExpiresAt });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/bookings/:id", async (req, res) => {
+  try {
+    // Auto-expire overdue 48h group holds
+    await pool.query(
+      `UPDATE bookings
+       SET status = 'expired'
+       WHERE status = 'group_hold'
+         AND hold_expires_at IS NOT NULL
+         AND hold_expires_at <= NOW()`
+    );
+
+    const bookingRes = await pool.query(
+      `SELECT b.*, s.title AS stay_title, s.location AS stay_location, s.image AS stay_image, s.slug AS stay_slug
+       FROM bookings b
+       JOIN stays s ON b.stay_id = s.id
+       WHERE b.id = $1`,
+      [req.params.id]
+    );
+
+    if (bookingRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found" });
+    }
+
+    const splitsRes = await pool.query(
+      "SELECT * FROM split_payments WHERE booking_id = $1 ORDER BY id ASC",
+      [req.params.id]
+    );
+
+    res.json({
+      ...bookingRes.rows[0],
+      splits: splitsRes.rows,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/bookings/:id/splits/:splitId/pay", async (req, res) => {
+  try {
+    const { id, splitId } = req.params;
+    const { guestName, guestEmail, paymentRail = "stripe" } = req.body;
+
+    if (!guestName || !guestEmail) {
+      return res
+        .status(400)
+        .json({ error: "Guest name and email are required." });
+    }
+
+    const updateRes = await pool.query(
+      `UPDATE split_payments
+       SET guest_name = $1,
+           guest_email = $2,
+           payment_rail = $3,
+           status = 'paid',
+           paid_at = NOW()
+       WHERE id = $4 AND booking_id = $5 AND status = 'pending'
+       RETURNING *`,
+      [guestName.trim(), guestEmail.trim(), paymentRail, splitId, id]
+    );
+
+    if (updateRes.rows.length === 0) {
+      return res
+        .status(400)
+        .json({ error: "This share is already paid or does not exist." });
+    }
+
+    const remainingRes = await pool.query(
+      `SELECT COUNT(*)::int AS pending_count
+       FROM split_payments
+       WHERE booking_id = $1 AND status = 'pending'`,
+      [id]
+    );
+
+    const allPaid = remainingRes.rows[0].pending_count === 0;
+
+    if (allPaid) {
+      await pool.query(
+        `UPDATE bookings SET status = 'confirmed' WHERE id = $1`,
+        [id]
+      );
+    }
+
+    const bookingRes = await pool.query(
+      `SELECT b.*, s.title AS stay_title, s.location AS stay_location, s.image AS stay_image, s.slug AS stay_slug
+       FROM bookings b
+       JOIN stays s ON b.stay_id = s.id
+       WHERE b.id = $1`,
+      [id]
+    );
+    const splitsRes = await pool.query(
+      "SELECT * FROM split_payments WHERE booking_id = $1 ORDER BY id ASC",
+      [id]
+    );
+
+    res.json({
+      ...bookingRes.rows[0],
+      splits: splitsRes.rows,
+      allPaid,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== 5. SYNCED TRIPS, CANCELLATION & WISHLISTS ====================
+app.get("/api/my-trips", requireAuth, async (req, res) => {
+  try {
+    // Auto-expire overdue 48h group holds
+    await pool.query(
+      `UPDATE bookings
+       SET status = 'expired'
+       WHERE status = 'group_hold'
+         AND hold_expires_at IS NOT NULL
+         AND hold_expires_at <= NOW()`
+    );
+
+    const result = await pool.query(
+      `SELECT b.*, s.title AS stay_title, s.location AS stay_location,
+              s.image AS stay_image, s.slug AS stay_slug, s.price_usd AS stay_price_usd
+       FROM bookings b
+       JOIN stays s ON b.stay_id = s.id
+       WHERE (b.user_id = $1 OR LOWER(b.guest_email) = LOWER($2))
+         AND b.status != 'cancelled'
+       ORDER BY b.created_at DESC`,
+      [req.user.userId, req.user.email]
+    );
+
+    const trips = result.rows.map((row) => ({
+      bookingId: row.id,
+      stayId: row.stay_id,
+      guestName: row.guest_name,
+      guestEmail: row.guest_email,
+      guestWhatsapp: row.guest_whatsapp,
+      arrivalNotes: row.arrival_notes,
+      bookingMode: row.booking_mode,
+      checkIn: String(row.check_in).slice(0, 10),
+      checkOut: String(row.check_out).slice(0, 10),
+      nights: row.nights,
+      guestsCount: row.guests_count,
+      arrivalAddon: row.arrival_addon,
+      totalUSD: row.total_usd,
+      currencyPaid: row.currency_paid,
+      splitCount: row.split_count,
+      perPersonUSD: row.per_person_usd,
+      paymentRail: row.payment_rail,
+      status:
+        row.status === "group_hold"
+          ? "48h Group Hold"
+          : row.status === "confirmed"
+          ? "Confirmed"
+          : row.status === "expired"
+          ? "Hold Expired"
+          : row.status,
+      holdExpiresAt: row.hold_expires_at,
+      stay: {
+        id: row.stay_id,
+        slug: row.stay_slug,
+        title: row.stay_title,
+        location: row.stay_location,
+        image: row.stay_image,
+        priceUSD: row.stay_price_usd,
+      },
+    }));
+
+    res.json(trips);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch("/api/bookings/:id/cancel", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `UPDATE bookings
+       SET status = 'cancelled'
+       WHERE id = $1
+         AND (user_id = $2 OR LOWER(guest_email) = LOWER($3))
+         AND status IN ('confirmed', 'group_hold')
+       RETURNING id, status`,
+      [req.params.id, req.user.userId, req.user.email]
+    );
+
+    if (result.rows.length === 0) {
+      return res
+        .status(404)
+        .json({ error: "Active booking not found or already cancelled." });
+    }
+
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/wishlists", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT stay_id FROM wishlists WHERE user_id = $1 ORDER BY created_at DESC",
+      [req.user.userId]
+    );
+    res.json(result.rows.map((r) => r.stay_id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/wishlists/toggle", requireAuth, async (req, res) => {
+  try {
+    const { stayId } = req.body;
+    if (!stayId) return res.status(400).json({ error: "stayId is required." });
+
+    const existing = await pool.query(
+      "SELECT 1 FROM wishlists WHERE user_id = $1 AND stay_id = $2",
+      [req.user.userId, stayId]
+    );
+
+    if (existing.rows.length > 0) {
+      await pool.query(
+        "DELETE FROM wishlists WHERE user_id = $1 AND stay_id = $2",
+        [req.user.userId, stayId]
+      );
+      return res.json({ saved: false, stayId });
+    }
+
+    await pool.query(
+      "INSERT INTO wishlists (user_id, stay_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      [req.user.userId, stayId]
+    );
+    res.json({ saved: true, stayId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/api/wishlists", requireAuth, async (req, res) => {
+  try {
+    await pool.query("DELETE FROM wishlists WHERE user_id = $1", [
+      req.user.userId,
+    ]);
+    res.json({ cleared: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Brabo API running on http://0.0.0.0:${PORT}`);
+});

@@ -1,8 +1,9 @@
 import React, { useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
-import { STAYS_DATA, CATEGORIES, searchStays } from "../data/staysData";
 import StayCard from "../components/StayCard";
+import { STAYS_DATA, LOCATION_SHELVES, CATEGORIES, searchStays } from "../data/staysData";
+import CompactStayCard from "../components/CompactStayCard";
 
 const QUICK_DESTINATIONS = [
   "Zanzibar",
@@ -52,27 +53,26 @@ export default function HomePage() {
         <div className="container">
           <div className="hero-grid">
             <div className="hero-copy">
-              <div>
-                <p className="eyebrow">The Editorial Booking Atelier</p>
+              <div className="hero-copy-main">
+                <p className="eyebrow">Africa &amp; The Mediterranean</p>
                 <h1 className="hero-title">
-                  Curated stays &amp; <em>effortless</em> escapes, tailored for
-                  the modern traveler.
-                </h1>
+  Book the villa.<br />
+  <em>Split</em> the stay.
+</h1>
                 <p className="hero-subtitle">
-                  Discover hand-vetted boutique sanctuaries, private coastal
-                  villas, and seamless flight-plus-stay itineraries across Africa
-                  and the Mediterranean.
+                  Hand-vetted coastal villas &amp; flight-plus-stay escapes—pay
+                  in full or split up to 4 ways.
                 </p>
               </div>
 
               <div className="hero-meta-row">
                 <div className="meta-stat">
                   <strong>140+</strong>
-                  <span>Vetted Boutique Stays</span>
+                  <span>Vetted Stays</span>
                 </div>
                 <div className="meta-stat">
-                  <strong>24/7</strong>
-                  <span>Dedicated Travel Concierge</span>
+                  <strong>4-Way</strong>
+                  <span>Flexible Split Pay</span>
                 </div>
                 <div className="meta-stat">
                   <strong>0%</strong>
@@ -81,15 +81,17 @@ export default function HomePage() {
               </div>
             </div>
 
-            <Link to="/stay/zuri-cliffside-sanctuary-zanzibar" className="hero-card">
+            <Link
+              to="/stay/zuri-cliffside-sanctuary-zanzibar"
+              className="hero-card"
+            >
               <img
                 src="https://images.unsplash.com/photo-1582719508461-905c673771fd?auto=format&fit=crop&w=1000&q=80"
                 alt="The Zuri Cliffside Sanctuary overlooking turquoise ocean water"
               />
               <div className="hero-card-caption">
                 <span>
-                  <strong>Featured Sanctuary:</strong> The Zuri Cliffside,
-                  Zanzibar
+                  <strong>Featured:</strong> The Zuri Cliffside, Zanzibar
                 </span>
                 <span className="hero-rating">★ 4.96 →</span>
               </div>
@@ -205,16 +207,13 @@ export default function HomePage() {
       </section>
 
       {/* CURATED STAYS (HORIZONTAL CAROUSEL ON MOBILE, GRID ON LAPTOP) */}
-      <section className="stays-section" id="stays">
+      {/* 10 LOCATION SHELVES (10 COMPACT STAYS EACH) */}
+      <section className="shelves-section" id="stays">
         <div className="container">
-          <div className="section-header">
+          <div className="section-header" style={{ marginBottom: "1.5rem" }}>
             <div>
-              <p className="eyebrow">Curated Edit — Winter / Spring</p>
-              <h2 className="section-title">
-                {bookingMode === "packages"
-                  ? "Flight + Stay Holiday Packages"
-                  : "Handpicked Sanctuaries"}
-              </h2>
+              <p className="eyebrow">Curated Collections</p>
+              <h2 className="section-title">Explore by Destination</h2>
             </div>
 
             <div className="filter-pills">
@@ -233,15 +232,36 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="stays-grid mobile-snap-track">
-            {previewStays.map((stay) => (
-              <StayCard key={stay.id} stay={stay} />
-            ))}
-          </div>
+          {LOCATION_SHELVES.filter(
+            (shelf) =>
+              activeCategory === "All" || shelf.category === activeCategory
+          ).map((shelf) => (
+            <div key={shelf.id} className="location-shelf">
+              <div className="shelf-header">
+                <button
+                  type="button"
+                  className="shelf-title-btn"
+                  onClick={() => {
+                    setSearchQuery(shelf.city);
+                    navigate("/explore");
+                  }}
+                >
+                  <span>{shelf.heading}</span>
+                  <span className="shelf-arrow">→</span>
+                </button>
+              </div>
+
+              <div className="shelf-track">
+                {shelf.stays.map((stay) => (
+                  <CompactStayCard key={stay.id} stay={stay} />
+                ))}
+              </div>
+            </div>
+          ))}
 
           <div className="section-cta-center">
             <Link to="/explore" className="btn-ghost">
-              Explore All Sanctuaries &amp; Map View →
+              Explore All 100 Sanctuaries &amp; Map View →
             </Link>
           </div>
         </div>

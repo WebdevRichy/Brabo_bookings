@@ -31,8 +31,8 @@ export default function TripsPage() {
           <div className="empty-state" style={{ marginBottom: "3rem" }}>
             <h3>No active reservations yet</h3>
             <p>
-              Once you confirm a stay or flight bundle, your booking reference
-              and direct concierge link appear here.
+              Once you confirm a stay or flight bundle, your booking reference,
+              split-pay link, and direct concierge contact appear here.
             </p>
             <Link to="/explore" className="btn-primary search-cta">
               Explore Curated Stays
@@ -75,7 +75,8 @@ export default function TripsPage() {
                             style={{
                               display: "block",
                               fontSize: "0.75rem",
-                              color: "var(--text-muted)",
+                              color: "var(--accent-terracotta)",
+                              fontWeight: 600,
                             }}
                           >
                             Split {trip.splitCount} ways (
@@ -84,18 +85,25 @@ export default function TripsPage() {
                         )}
                       </div>
 
-                      <div className="trip-actions">
+                      <div className="trip-actions" style={{ flexWrap: "wrap" }}>
+                        <Link
+                          to={`/confirmation/${trip.bookingId}`}
+                          className="concierge-link"
+                        >
+                          {trip.splitCount > 1 ? "Receipt & Split Link" : "View Receipt"}
+                        </Link>
                         <a
                           href={`https://wa.me/?text=${waMessage}`}
                           target="_blank"
                           rel="noreferrer"
                           className="concierge-link"
                         >
-                          WhatsApp Concierge ↗
+                          Concierge ↗
                         </a>
                         <button
                           type="button"
                           className="btn-ghost"
+                          style={{ padding: "0.4rem 0.85rem", fontSize: "0.78rem" }}
                           onClick={() => removeTrip(trip.bookingId)}
                         >
                           Cancel
@@ -110,9 +118,23 @@ export default function TripsPage() {
         )}
 
         {/* WISHLISTED STAYS */}
-        <h2 className="detail-block-heading" style={{ marginBottom: "1rem" }}>
-          Saved Wishlist ({wishlistedStays.length})
-        </h2>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: "1rem",
+          }}
+        >
+          <h2 className="detail-block-heading" style={{ marginBottom: 0 }}>
+            Saved Wishlist ({wishlistedStays.length})
+          </h2>
+          {wishlistedStays.length > 0 && (
+            <Link to="/saved" className="back-link">
+              View All Saved →
+            </Link>
+          )}
+        </div>
 
         {wishlistedStays.length === 0 ? (
           <p className="drawer-empty">

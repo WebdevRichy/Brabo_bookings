@@ -46,7 +46,20 @@ export default function StayDetailPage() {
   const photos = stay.gallery?.length ? stay.gallery : [stay.image];
   const baseSubtotal = stay.priceUSD * nights;
   const flightTotal = bookingMode === "packages" ? stay.packageFlightUSD : 0;
-  const estimatedTotal = baseSubtotal + flightTotal;
+  const preTax = baseSubtotal + flightTotal;
+  const serviceFee = Math.round(preTax * 0.08);
+  const estimatedTotal = preTax + serviceFee;
+  const fourWaySplit = Math.round(estimatedTotal / 4);
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+const getNextDay = (dateStr) => {
+  const d = new Date(dateStr);
+  d.setDate(d.getDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
 
   return (
     <section className="page-section">
@@ -67,12 +80,14 @@ export default function StayDetailPage() {
 
         <div className="detail-header">
           <p className="eyebrow">
-            {stay.badge} · {stay.category}
+            {stay.badge ? `${stay.badge} · ` : ""}
+            {stay.category}
           </p>
           <h1 className="detail-title">{stay.title}</h1>
           <p className="detail-submeta">
             {stay.location} · ★ {stay.rating} ({stay.reviews} verified reviews) ·{" "}
-            {stay.bedrooms} {stay.bedrooms === 1 ? "Bedroom" : "Bedrooms"}
+            {stay.bedrooms} {stay.bedrooms === 1 ? "Bedroom" : "Bedrooms"} · Up
+            to {stay.maxGuests} Guests
           </p>
         </div>
 
@@ -84,7 +99,7 @@ export default function StayDetailPage() {
           <div className="detail-thumbs">
             {photos.map((photoUrl, idx) => (
               <button
-                key={photoUrl}
+                key={`${photoUrl}-${idx}`}
                 type="button"
                 className={`thumb-btn ${
                   activePhotoIndex === idx ? "active" : ""
@@ -179,8 +194,15 @@ export default function StayDetailPage() {
                 <input
                   id="detail-checkin"
                   type="date"
+                  min={todayStr}
                   value={checkIn}
-                  onChange={(e) => setCheckIn(e.target.value)}
+                  onChange={(e) => {
+                    const nextIn = e.target.value;
+                    setCheckIn(nextIn);
+                    if (nextIn && checkOut <= nextIn) {
+                      setCheckOut(getNextDay(nextIn));
+                    }
+                  }}
                 />
               </div>
 
@@ -189,6 +211,7 @@ export default function StayDetailPage() {
                 <input
                   id="detail-checkout"
                   type="date"
+                  min={minCheckOut}
                   value={checkOut}
                   onChange={(e) => setCheckOut(e.target.value)}
                 />
@@ -203,6 +226,7 @@ export default function StayDetailPage() {
                 >
                   <option value={1}>1 Guest</option>
                   <option value={2}>2 Guests</option>
+                  <option value={3}>3 Guests</option>
                   <option value={4}>4 Guests</option>
                   <option value={6}>6 Guests</option>
                 </select>
@@ -223,9 +247,25 @@ export default function StayDetailPage() {
                   <span>{formatPrice(stay.packageFlightUSD, currency)}</span>
                 </div>
               )}
+              <div className="summary-row">
+                <span>Concierge &amp; Taxes (8%)</span>
+                <span>{formatPrice(serviceFee, currency)}</span>
+              </div>
               <div className="summary-row total">
-                <span>Subtotal ({currency})</span>
+                <span>Est. Total ({currency})</span>
                 <span>{formatPrice(estimatedTotal, currency)}</span>
+              </div>
+              <div
+                className="summary-row"
+                style={{
+                  color: "var(--accent-terracotta)",
+                  fontWeight: 600,
+                  fontSize: "0.82rem",
+                  paddingTop: "0.25rem",
+                }}
+              >
+                <span>Or split 4 ways</span>
+                <span>From {formatPrice(fourWaySplit, currency)} / guest</span>
               </div>
             </div>
 
@@ -237,6 +277,17 @@ export default function StayDetailPage() {
             >
               Continue to Checkout →
             </button>
+
+            <p
+              style={{
+                fontSize: "0.76rem",
+                color: "var(--text-muted)",
+                textAlign: "center",
+                marginTop: "0.75rem",
+              }}
+            >
+              0% rescheduling fees · 48h group split-pay available
+            </p>
           </aside>
         </div>
       </div>

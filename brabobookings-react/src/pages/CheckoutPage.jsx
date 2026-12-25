@@ -1,14 +1,14 @@
 import React, { useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
-import { STAYS_DATA, formatPrice } from "../data/staysData";
+import { formatPrice } from "../data/staysData";
 import { useBooking } from "../context/BookingContext";
 
 export default function CheckoutPage() {
   const { slug } = useParams();
   const navigate = useNavigate();
-  const stay = STAYS_DATA.find((item) => item.slug === slug);
 
   const {
+    stays,
     currency,
     bookingMode,
     checkIn,
@@ -16,19 +16,21 @@ export default function CheckoutPage() {
     guestsCount,
     nights,
     user,
-    addConfirmedTrip,
+    createBooking,
     setToastMessage,
   } = useBooking();
+
+  const stay = stays.find((item) => item.slug === slug);
 
   const [fullName, setFullName] = useState(user?.name || "");
   const [email, setEmail] = useState(user?.email || "");
   const [whatsapp, setWhatsapp] = useState(user?.whatsapp || "");
   const [specialRequest, setSpecialRequest] = useState("");
   const [includeArrival, setIncludeArrival] = useState(true);
+  const [bookingError, setBookingError] = useState("");
   const [splitCount, setSplitCount] = useState(1);
-  const [paymentRail, setPaymentRail] = useState(
-    currency === "NGN" ? "paystack" : "stripe"
-  );
+  const [paymentRail, setPaymentRail] = useState("stripe");
+  const [submitting, setSubmitting] = useState(false);
 
   if (!stay) {
     return (
@@ -62,42 +64,44 @@ export default function CheckoutPage() {
     setToastMessage("Group split-pay invite copied to clipboard");
   };
 
-  const handlePlaceBooking = (e) => {
+  const handlePlaceBooking = async (e) => {
     e.preventDefault();
-    const newTrip = {
-      bookingId: `BRB-${Math.floor(100000 + Math.random() * 900000)}`,
-      stay,
-      mode: bookingMode,
-      checkIn,
-      checkOut,
-      nights,
-      guestsCount,
-      guestName: fullName,
-      guestEmail: email,
-      whatsapp,
-      specialRequest,
-      arrivalIncluded: includeArrival,
-      splitCount,
-      perPersonUSD,
-      totalUSD,
-      currencyPaid: currency,
-      paymentRail,
-      status: splitCount > 1 ? "48h Group Hold Active" : "Confirmed",
-      createdAt: new Date().toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }),
-    };
+    setBookingError("");
+    setSubmitting(true);
 
-    addConfirmedTrip(newTrip);
-    navigate("/trips");
+    try {
+      const payload = {
+        stayId: stay.id,
+        guestName: fullName.trim(),
+        guestEmail: email.trim(),
+        guestWhatsapp: whatsapp.trim(),
+        arrivalNotes: specialRequest.trim(),
+        bookingMode,
+        checkIn,
+        checkOut,
+        nights,
+        guestsCount,
+        arrivalAddon: includeArrival,
+        totalUSD,
+        currencyPaid: currency,
+        splitCount,
+        perPersonUSD,
+        paymentRail,
+      };
+
+      const confirmedTrip = await createBooking(payload, stay);
+      navigate(`/confirmation/${confirmedTrip.bookingId}`);
+    } catch (err) {
+      setBookingError(err.message || "Could not complete booking.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <section className="page-section">
       <div className="container">
-        <div className="detail-topbar">
+        <div className="-topbar">
           <Link to={`/stay/${stay.slug}`} className="back-link">
             ← Back to {stay.title}
           </Link>
@@ -189,13 +193,20 @@ export default function CheckoutPage() {
 
             <div className="checkout-card">
               <h2 className="detail-block-heading">3. Group Split-Pay Option</h2>
-              <p style={{ fontSize: "0.85rem", color: "var(--text-muted)", marginBottom: "0.85rem" }}>
-                Traveling with friends? Lock the villa for 48 hours and split the invoice evenly without fronting the full bill.
+              <p
+                style={{
+                  fontSize: "0.85rem",
+                  color: "var(--text-muted)",
+                  marginBottom: "0.85rem",
+                }}
+              >
+                Traveling with friends? Lock the villa for 48 hours and split the
+                invoice evenly without fronting the full bill.
               </p>
 
               <div className="split-controls">
                 <div className="split-pills">
-                  {[1, 2, 4, 6].map((count) => (
+                  {[1, 2, 3, 4].map((count) => (
                     <button
                       key={count}
                       type="button"
@@ -208,8 +219,12 @@ export default function CheckoutPage() {
                 </div>
 
                 {splitCount > 1 && (
-                  <button type="button" className="btn-ghost" onClick={handleCopySplitLink}>
-                    Copy Share Link
+                  <button
+                    type="button"
+                    className="split-share-btn"
+                    onClick={handleCopySplitLink}
+                  >
+                    <span aria-hidden="true">⧉</span> Copy Group Invite Link
                   </button>
                 )}
               </div>
@@ -232,18 +247,37 @@ export default function CheckoutPage() {
                   className={`rail-option ${paymentRail === "stripe" ? "active" : ""}`}
                   onClick={() => setPaymentRail("stripe")}
                 >
-                  <strong>Stripe (USD / Global Cards)</strong>
-                  <span>Visa, Mastercard, Amex &amp; Apple Pay</span>
+                  <strong>Stripe (USD / EUR / Global Cards)</strong>
+                  <span>Visa, Mastercard, Amex, SEPA &amp; Apple Pay</span>
                 </button>
               </div>
             </div>
 
+            {bookingError && (
+              <div
+                style={{
+                  background: "rgba(200, 90, 50, 0.1)",
+                  color: "var(--accent-terracotta)",
+                  padding: "0.85rem 1rem",
+                  borderRadius: "12px",
+                  fontSize: "0.88rem",
+                  fontWeight: 600,
+                  marginBottom: "1rem",
+                }}
+              >
+                {bookingError}
+              </div>
+            )}
+
             <button
               type="submit"
               className="btn-primary"
+              disabled={submitting}
               style={{ width: "100%", minHeight: "58px", fontSize: "1rem" }}
             >
-              {splitCount > 1
+              {submitting
+                ? "Securing Reservation..."
+                : splitCount > 1
                 ? `Place 48h Group Hold (${formatPrice(perPersonUSD, currency)} / guest)`
                 : `Confirm & Pay ${formatPrice(totalUSD, currency)}`}
             </button>
@@ -253,16 +287,21 @@ export default function CheckoutPage() {
             <img src={stay.image} alt={stay.title} className="drawer-hero-img" />
             <h3 className="drawer-stay-title">{stay.title}</h3>
             <p className="drawer-stay-meta">
-              {stay.location} · {guestsCount} {guestsCount === 1 ? "Guest" : "Guests"}
+              {stay.location} · {guestsCount}{" "}
+              {guestsCount === 1 ? "Guest" : "Guests"}
             </p>
 
             <div className="summary-card">
               <div className="summary-row">
                 <span>Dates</span>
-                <strong>{checkIn} → {checkOut} ({nights}n)</strong>
+                <strong>
+                  {checkIn} → {checkOut} ({nights}n)
+                </strong>
               </div>
               <div className="summary-row">
-                <span>{formatPrice(stay.priceUSD, currency)} × {nights} nights</span>
+                <span>
+                  {formatPrice(stay.priceUSD, currency)} × {nights} nights
+                </span>
                 <span>{formatPrice(baseSubtotal, currency)}</span>
               </div>
               {bookingMode === "packages" && (
@@ -286,7 +325,10 @@ export default function CheckoutPage() {
                 <span>{formatPrice(totalUSD, currency)}</span>
               </div>
               {splitCount > 1 && (
-                <div className="summary-row" style={{ color: "var(--accent-terracotta)", fontWeight: 700 }}>
+                <div
+                  className="summary-row"
+                  style={{ color: "var(--accent-terracotta)", fontWeight: 700 }}
+                >
                   <span>Your {splitCount}-Way Share</span>
                   <span>{formatPrice(perPersonUSD, currency)}</span>
                 </div>

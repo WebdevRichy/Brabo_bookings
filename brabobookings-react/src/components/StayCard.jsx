@@ -2,6 +2,7 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 import { formatPrice } from "../data/staysData";
+import ShimmerImage from "./ShimmerImage";
 
 export default function StayCard({ stay }) {
   const { currency, bookingMode, nights, wishlistIds, toggleWishlist } =
@@ -17,7 +18,11 @@ export default function StayCard({ stay }) {
     <article className="stay-card">
       <div className="stay-media">
         <Link to={`/stay/${stay.slug}`} className="stay-media-link">
-          <img src={stay.image} alt={stay.title} loading="lazy" />
+          <ShimmerImage
+  src={stay.image}
+  alt={stay.title}
+  className="stay-card-img"
+/>
         </Link>
         <span className="stay-badge">{stay.badge}</span>
         <button

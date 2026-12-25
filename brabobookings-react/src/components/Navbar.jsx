@@ -1,5 +1,5 @@
 import React from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 
 export default function Navbar() {
@@ -13,8 +13,34 @@ export default function Navbar() {
     user,
   } = useBooking();
   const navigate = useNavigate();
+  const location = useLocation();
 
+  const isCheckout = location.pathname.startsWith("/checkout");
   const totalSaved = savedTrips.length + wishlistIds.length;
+
+  if (isCheckout) {
+    return (
+      <header className="navbar navbar--checkout">
+        <div className="container nav-inner nav-inner--checkout">
+          <button
+            type="button"
+            className="checkout-back-btn"
+            onClick={() => navigate(-1)}
+          >
+            ← Back
+          </button>
+
+          <Link to="/" className="brand-logo">
+            brabobookings<span>.com</span>
+          </Link>
+
+          <div className="checkout-secure-badge">
+            <span aria-hidden="true">🔒</span> Secure Checkout
+          </div>
+        </div>
+      </header>
+    );
+  }
 
   return (
     <header className="navbar">
@@ -23,31 +49,12 @@ export default function Navbar() {
           brabobookings<span>.com</span>
         </Link>
 
-        {/* Mobile Compact Search Pill (visible <= 768px) */}
-        <button
-          type="button"
-          className="mobile-search-pill"
-          onClick={() => navigate("/explore")}
-          aria-label="Search destinations"
-        >
-          <span className="pill-search-icon">⌕</span>
-          <span className="pill-search-text">
-            {searchQuery ? searchQuery : "Where to? · Dates · Guests"}
-          </span>
-        </button>
-
         {/* Desktop Primary Links */}
         <nav className="nav-links" aria-label="Primary Navigation">
-          <NavLink
-            to="/explore"
-            onClick={() => setBookingMode("stays")}
-          >
+          <NavLink to="/explore" onClick={() => setBookingMode("stays")}>
             Stays
           </NavLink>
-          <NavLink
-            to="/explore"
-            onClick={() => setBookingMode("packages")}
-          >
+          <NavLink to="/explore" onClick={() => setBookingMode("packages")}>
             Curated Packages
           </NavLink>
           <NavLink to="/explore">Destinations</NavLink>
@@ -65,10 +72,10 @@ export default function Navbar() {
             </button>
             <button
               type="button"
-              className={currency === "NGN" ? "active" : ""}
-              onClick={() => setCurrency("NGN")}
+              className={currency === "EUR" ? "active" : ""}
+              onClick={() => setCurrency("EUR")}
             >
-              NGN
+              EUR
             </button>
           </div>
 
@@ -81,6 +88,19 @@ export default function Navbar() {
             {user ? user.name.split(" ")[0] : "Sign In"}
           </Link>
         </div>
+
+        {/* Mobile Full-Width Search Pill (visible <= 768px) */}
+        <button
+          type="button"
+          className="mobile-search-pill"
+          onClick={() => navigate("/explore")}
+          aria-label="Search destinations"
+        >
+          <span className="pill-search-icon">⌕</span>
+          <span className="pill-search-text">
+            {searchQuery ? searchQuery : "Where to? · Dates · Guests"}
+          </span>
+        </button>
       </div>
     </header>
   );

@@ -1,30 +1,69 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
+import { GoogleLogin } from "@react-oauth/google";
 
 export default function AuthPage() {
-  const { user, setUser, currency, setCurrency, setToastMessage } =
-    useBooking();
+  const {
+    user,
+    registerUser,
+    loginUser,
+    loginWithGoogle,
+    logoutUser,
+    currency,
+    setCurrency,
+  } = useBooking();
   const navigate = useNavigate();
 
   const [isRegister, setIsRegister] = useState(true);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
   const [homeCity, setHomeCity] = useState("Lagos");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const profile = {
-      name: isRegister ? name.trim() || "Brabo Member" : email.split("@")[0],
-      email: email.trim(),
-      whatsapp: whatsapp.trim() || "+234 800 000 0000",
-      homeCity,
-      tier: "Atelier Member",
+  const googleWrapRef = useRef(null);
+  const [googleBtnWidth, setGoogleBtnWidth] = useState(340);
+
+  useEffect(() => {
+    const updateWidth = () => {
+      if (googleWrapRef.current) {
+        const w = Math.floor(googleWrapRef.current.offsetWidth);
+        setGoogleBtnWidth(Math.min(340, Math.max(200, w)));
+      }
     };
-    setUser(profile);
-    setToastMessage(`Welcome to Brabo Bookings, ${profile.name}`);
-    navigate("/explore");
+    updateWidth();
+    window.addEventListener("resize", updateWidth);
+    return () => window.removeEventListener("resize", updateWidth);
+  }, [user]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setSubmitting(true);
+
+    try {
+      if (isRegister) {
+        await registerUser({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          whatsapp: whatsapp.trim(),
+        });
+      } else {
+        await loginUser({
+          email: email.trim(),
+          password,
+        });
+      }
+      navigate("/explore");
+    } catch (err) {
+      setError(err.message || "Authentication failed. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (user) {
@@ -32,10 +71,11 @@ export default function AuthPage() {
       <section className="page-section">
         <div className="container" style={{ maxWidth: "620px" }}>
           <div className="checkout-card">
-            <p className="eyebrow">{user.tier}</p>
+            <p className="eyebrow">{user.tier || "Atelier Member"}</p>
             <h1 className="detail-title">{user.name}</h1>
             <p className="drawer-stay-meta">
-              {user.email} · {user.whatsapp} · Home Hub: {user.homeCity}
+              {user.email}
+              {user.whatsapp ? ` · ${user.whatsapp}` : ""}
             </p>
 
             <div className="summary-card">
@@ -51,10 +91,10 @@ export default function AuthPage() {
                   </button>
                   <button
                     type="button"
-                    className={currency === "NGN" ? "active" : ""}
-                    onClick={() => setCurrency("NGN")}
+                    className={currency === "EUR" ? "active" : ""}
+                    onClick={() => setCurrency("EUR")}
                   >
-                    NGN
+                    EUR
                   </button>
                 </div>
               </div>
@@ -75,10 +115,7 @@ export default function AuthPage() {
               <button
                 type="button"
                 className="btn-ghost"
-                onClick={() => {
-                  setUser(null);
-                  setToastMessage("Signed out");
-                }}
+                onClick={logoutUser}
               >
                 Sign Out
               </button>
@@ -106,17 +143,84 @@ export default function AuthPage() {
             <button
               type="button"
               className={isRegister ? "active" : ""}
-              onClick={() => setIsRegister(true)}
+              onClick={() => {
+                setIsRegister(true);
+                setError("");
+              }}
             >
               Sign Up
             </button>
             <button
               type="button"
               className={!isRegister ? "active" : ""}
-              onClick={() => setIsRegister(false)}
+              onClick={() => {
+                setIsRegister(false);
+                setError("");
+              }}
             >
               Sign In
             </button>
+          </div>
+
+          {error && (
+            <div
+              style={{
+                background: "rgba(200, 90, 50, 0.1)",
+                color: "var(--accent-terracotta)",
+                padding: "0.75rem 1rem",
+                borderRadius: "10px",
+                fontSize: "0.85rem",
+                fontWeight: 600,
+                marginBottom: "1rem",
+              }}
+            >
+              {error}
+            </div>
+          )}
+
+          <div
+            ref={googleWrapRef}
+            style={{
+              width: "100%",
+              display: "flex",
+              justifyContent: "center",
+              overflow: "hidden",
+              marginBottom: "1rem",
+            }}
+          >
+            <GoogleLogin
+              onSuccess={async (credentialResponse) => {
+                try {
+                  setError("");
+                  await loginWithGoogle(
+                    credentialResponse.credential,
+                    isRegister ? "signup" : "login"
+                  );
+                  navigate("/explore");
+                } catch (err) {
+                  setError(err.message || "Google sign-in failed.");
+                }
+              }}
+              onError={() =>
+                setError("Google sign-in was cancelled or failed.")
+              }
+              shape="pill"
+              text={isRegister ? "signup_with" : "signin_with"}
+              width={String(googleBtnWidth)}
+            />
+          </div>
+
+          <div
+            style={{
+              textAlign: "center",
+              fontSize: "0.78rem",
+              color: "var(--text-muted)",
+              margin: "0.5rem 0 1rem",
+              textTransform: "uppercase",
+              letterSpacing: "0.08em",
+            }}
+          >
+            or continue with email
           </div>
 
           <form onSubmit={handleSubmit} className="detail-inputs-stack">
@@ -143,6 +247,19 @@ export default function AuthPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
+              />
+            </div>
+
+            <div className="field-box">
+              <label htmlFor="auth-password">Password</label>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
               />
             </div>
 
@@ -180,9 +297,14 @@ export default function AuthPage() {
             <button
               type="submit"
               className="btn-primary"
+              disabled={submitting}
               style={{ width: "100%", marginTop: "0.5rem" }}
             >
-              {isRegister ? "Join Brabo Bookings →" : "Sign In →"}
+              {submitting
+                ? "Please wait..."
+                : isRegister
+                ? "Join Brabo Bookings →"
+                : "Sign In →"}
             </button>
           </form>
         </div>
