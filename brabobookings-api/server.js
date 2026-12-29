@@ -56,6 +56,27 @@ function requireAuth(req, res, next) {
   }
 }
 
+// Admin Auth Middleware
+function requireAdmin(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (!token) {
+    return res.status(401).json({ error: "Authentication required." });
+  }
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
+    if (decoded.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    req.user = decoded;
+    next();
+  } catch {
+    return res
+      .status(401)
+      .json({ error: "Session expired. Please sign in again." });
+  }
+}
+
 // Helper: format DB stay row to match React frontend shape
 function formatStay(row) {
   return {
@@ -195,14 +216,16 @@ app.post("/api/auth/register", async (req, res) => {
     const result = await pool.query(
       `INSERT INTO users (name, email, password_hash, whatsapp)
        VALUES ($1, $2, $3, $4)
-       RETURNING id, name, email, whatsapp, preferences, created_at`,
+       RETURNING id, name, email, role, whatsapp, preferences, created_at`,
       [name, email.toLowerCase(), passwordHash, whatsapp]
     );
 
     const user = result.rows[0];
-    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
-      expiresIn: "7d",
-    });
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role: user.role || "user" },
+      JWT_SECRET,
+      { expiresIn: "7d" }
+    );
 
     res.status(201).json({ user, token });
   } catch (err) {
@@ -238,15 +261,19 @@ app.post("/api/auth/login", async (req, res) => {
       return res.status(401).json({ error: "Incorrect password." });
     }
 
-    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
-      expiresIn: "7d",
-    });
+    const role = user.role || "user";
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role },
+      JWT_SECRET,
+      { expiresIn: "7d" }
+    );
 
     res.json({
       user: {
         id: user.id,
         name: user.name,
         email: user.email,
+        role,
         whatsapp: user.whatsapp,
         preferences: user.preferences,
       },
@@ -280,7 +307,7 @@ app.post("/api/auth/google", async (req, res) => {
     const name = payload.name || email.split("@")[0];
 
     const result = await pool.query(
-      "SELECT id, name, email, whatsapp, preferences FROM users WHERE email = $1",
+      "SELECT id, name, email, role, whatsapp, preferences FROM users WHERE email = $1",
       [email]
     );
 
@@ -303,17 +330,20 @@ app.post("/api/auth/google", async (req, res) => {
       const insertRes = await pool.query(
         `INSERT INTO users (name, email, password_hash, whatsapp)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, name, email, whatsapp, preferences`,
+         RETURNING id, name, email, role, whatsapp, preferences`,
         [name, email, "GOOGLE_OAUTH_USER", ""]
       );
       user = insertRes.rows[0];
     }
 
-    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, {
-      expiresIn: "7d",
-    });
+    const role = user.role || "user";
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role },
+      JWT_SECRET,
+      { expiresIn: "7d" }
+    );
 
-    res.json({ user, token });
+    res.json({ user: { ...user, role }, token });
   } catch (err) {
     console.error("Google auth error:", err.message);
     res
@@ -629,6 +659,7 @@ app.get("/api/my-trips", requireAuth, async (req, res) => {
           ? "Hold Expired"
           : row.status,
       holdExpiresAt: row.hold_expires_at,
+      hotelConfirmationCode: row.hotel_confirmation_code || null,
       stay: {
         id: row.stay_id,
         slug: row.stay_slug,
