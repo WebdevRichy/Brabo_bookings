@@ -1,6 +1,7 @@
 import React from "react";
 import { Routes, Route } from "react-router-dom";
 import { BookingProvider, useBooking } from "./context/BookingContext";
+import AdminDashboard from "./pages/AdminDashboard";
 import ScrollToTop from "./components/ScrollToTop";
 import Navbar from "./components/Navbar";
 import MobileBottomNav from "./components/MobileBottomNav";
@@ -27,18 +28,19 @@ function AppShell() {
 
       <main className="app-main">
         <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/explore" element={<ExplorePage />} />
-          <Route path="/stay/:slug" element={<StayDetailPage />} />
-          <Route path="/checkout/:slug" element={<CheckoutPage />} />
-          <Route path="/confirmation/:bookingId" element={<ConfirmationPage />} />
-          <Route path="/trips" element={<TripsPage />} />
-          <Route path="/saved" element={<SavedPage />} />
-          <Route path="/help" element={<HelpPage />} />
-          <Route path="/auth" element={<AuthPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-          <Route path="/split/:bookingId" element={<SplitPayPage />} />
-        </Routes>
+  <Route path="/" element={<HomePage />} />
+  <Route path="/explore" element={<ExplorePage />} />
+  <Route path="/stay/:slug" element={<StayDetailPage />} />
+  <Route path="/checkout/:slug" element={<CheckoutPage />} />
+  <Route path="/confirmation/:bookingId" element={<ConfirmationPage />} />
+  <Route path="/trips" element={<TripsPage />} />
+  <Route path="/saved" element={<SavedPage />} />
+  <Route path="/help" element={<HelpPage />} />
+  <Route path="/auth" element={<AuthPage />} />
+  <Route path="/split/:bookingId" element={<SplitPayPage />} />
+  <Route path="/admin" element={<AdminDashboard />} />
+  <Route path="*" element={<NotFoundPage />} />
+</Routes>
       </main>
 
       <Footer />

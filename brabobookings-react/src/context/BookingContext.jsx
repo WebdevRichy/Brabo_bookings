@@ -75,27 +75,23 @@ export function BookingProvider({ children }) {
 
   const [toastMessage, setToastMessage] = useState("");
 
-  // 1. Fetch live stays from Express + Neon on app boot
-  useEffect(() => {
-    let active = true;
-    api
-      .getStays()
-      .then((data) => {
-        if (active && Array.isArray(data) && data.length > 0) {
-          setStays(data);
-          setApiConnected(true);
-        }
-      })
-      .catch(() => {
-        if (active) setApiConnected(false);
-      })
-      .finally(() => {
-        if (active) setStaysLoading(false);
-      });
+  // 1. Fetch live stays from Express + Neon (reusable after admin edits)
+  const refreshStays = async () => {
+    try {
+      const data = await api.getStays();
+      if (Array.isArray(data) && data.length > 0) {
+        setStays(data);
+        setApiConnected(true);
+      }
+    } catch {
+      setApiConnected(false);
+    } finally {
+      setStaysLoading(false);
+    }
+  };
 
-    return () => {
-      active = false;
-    };
+  useEffect(() => {
+    refreshStays();
   }, []);
 
   // 2. Sync Trips & Wishlists from Neon whenever user is logged in
@@ -270,6 +266,7 @@ export function BookingProvider({ children }) {
     <BookingContext.Provider
       value={{
         stays,
+        refreshStays,
         staysLoading,
         apiConnected,
         currency,

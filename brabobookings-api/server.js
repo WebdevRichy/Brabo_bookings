@@ -5,6 +5,7 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "./db.js";
+import { sendBookingEmails } from "./email.js";
 
 dotenv.config();
 
@@ -12,6 +13,7 @@ const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const app = express();
 const PORT = process.env.PORT || 5050;
 const JWT_SECRET = process.env.JWT_SECRET || "brabo_dev_secret";
+
 
 const allowedOrigins = (
   process.env.ALLOWED_ORIGINS ||
@@ -414,12 +416,14 @@ app.post("/api/bookings", async (req, res) => {
 
     // Fetch real stay pricing from Neon (never trust client-submitted totals)
     const stayRes = await pool.query(
-      "SELECT price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1",
-      [stayId]
-    );
+  "SELECT title, price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1",
+  [stayId]
+);
     if (stayRes.rows.length === 0) {
       return res.status(404).json({ error: "Stay not found." });
     }
+
+    
 
     const stayRow = stayRes.rows[0];
     const calcNights = Math.max(
@@ -498,6 +502,22 @@ app.post("/api/bookings", async (req, res) => {
         );
       }
     }
+
+    sendBookingEmails({
+  bookingId,
+  stayTitle: stayRow.title,
+  guestName,
+  guestEmail,
+  guestWhatsapp,
+  checkIn,
+  checkOut,
+  nights: calcNights,
+  guestsCount,
+  totalUSD: verifiedTotalUSD,
+  splitCount: validSplit,
+  status,
+  bookingMode,
+});
 
     res.status(201).json({ bookingId, status, holdExpiresAt });
   } catch (err) {
@@ -746,6 +766,310 @@ app.delete("/api/wishlists", requireAuth, async (req, res) => {
       req.user.userId,
     ]);
     res.json({ cleared: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== 6. ADMIN ROUTES ====================
+
+// Helper: generate URL-friendly slug from title
+function slugify(text) {
+  return String(text || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)+/g, "");
+}
+
+// 1. Dashboard Overview Stats
+app.get("/api/admin/stats", requireAdmin, async (req, res) => {
+  try {
+    const [revRes, bookingsRes, staysRes, usersRes] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(SUM(total_usd), 0)::int AS total_revenue
+         FROM bookings
+         WHERE status != 'cancelled' AND status != 'expired'`
+      ),
+      pool.query(`SELECT COUNT(*)::int AS total_bookings FROM bookings`),
+      pool.query(`SELECT COUNT(*)::int AS total_stays FROM stays`),
+      pool.query(`SELECT COUNT(*)::int AS total_users FROM users`),
+    ]);
+
+    res.json({
+      totalRevenueUSD: revRes.rows[0].total_revenue,
+      totalBookings: bookingsRes.rows[0].total_bookings,
+      totalStays: staysRes.rows[0].total_stays,
+      totalUsers: usersRes.rows[0].total_users,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. List All Bookings
+app.get("/api/admin/bookings", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT b.*, s.title AS stay_title, s.location AS stay_location, s.image AS stay_image
+       FROM bookings b
+       LEFT JOIN stays s ON b.stay_id = s.id
+       ORDER BY b.created_at DESC`
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Update Booking Status & Hotel Confirmation Code
+app.patch("/api/admin/bookings/:id", requireAdmin, async (req, res) => {
+  try {
+    const { status, hotelConfirmationCode } = req.body;
+    const result = await pool.query(
+      `UPDATE bookings
+       SET status = COALESCE($1, status),
+           hotel_confirmation_code = COALESCE($2, hotel_confirmation_code)
+       WHERE id = $3
+       RETURNING *`,
+      [status || null, hotelConfirmationCode ?? null, req.params.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. Create a New Stay
+app.post("/api/admin/stays", requireAdmin, async (req, res) => {
+  try {
+    const {
+      title,
+      slug,
+      location,
+      city = "",
+      country = "",
+      category = "Coastal",
+      maxGuests = 2,
+      bedrooms = 1,
+      rating = 4.9,
+      reviews = 0,
+      priceUSD,
+      packageFlightUSD = 0,
+      arrivalAddonUSD = 150,
+      badge = "New",
+      specs = "",
+      description = "",
+      vibeNote = "",
+      wifiMbps = 100,
+      powerBackup = "24/7 Inverter + Generator",
+      bestSuite = "",
+      lat = 0,
+      lng = 0,
+      amenities = [],
+      keywords = [],
+      image = "",
+      gallery = [],
+    } = req.body;
+
+    if (!title || !location || !priceUSD) {
+      return res
+        .status(400)
+        .json({ error: "Title, location, and nightly price (USD) are required." });
+    }
+
+    const finalSlug = slug?.trim() || `${slugify(title)}-${Date.now().toString().slice(-4)}`;
+
+    const result = await pool.query(
+      `INSERT INTO stays (
+        slug, title, location, city, country, category, max_guests, bedrooms,
+        rating, reviews, price_usd, package_flight_usd, arrival_addon_usd,
+        badge, specs, description, vibe_note, wifi_mbps, power_backup,
+        best_suite, lat, lng, amenities, keywords, image, gallery
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+      ) RETURNING *`,
+      [
+        finalSlug,
+        title.trim(),
+        location.trim(),
+        city.trim(),
+        country.trim(),
+        category,
+        Number(maxGuests),
+        Number(bedrooms),
+        Number(rating),
+        Number(reviews),
+        Number(priceUSD),
+        Number(packageFlightUSD),
+        Number(arrivalAddonUSD),
+        badge,
+        specs,
+        description,
+        vibeNote,
+        Number(wifiMbps),
+        powerBackup,
+        bestSuite,
+        Number(lat),
+        Number(lng),
+        Array.isArray(amenities) ? amenities : [],
+        Array.isArray(keywords) ? keywords : [],
+        image,
+        Array.isArray(gallery) ? gallery : [],
+      ]
+    );
+
+    res.status(201).json(formatStay(result.rows[0]));
+  } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ error: "A stay with that slug already exists." });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. Update an Existing Stay
+app.put("/api/admin/stays/:id", requireAdmin, async (req, res) => {
+  try {
+    const {
+      title,
+      location,
+      city,
+      country,
+      category,
+      maxGuests,
+      bedrooms,
+      priceUSD,
+      packageFlightUSD,
+      arrivalAddonUSD,
+      badge,
+      specs,
+      description,
+      vibeNote,
+      wifiMbps,
+      powerBackup,
+      bestSuite,
+      amenities,
+      keywords,
+      image,
+      gallery,
+    } = req.body;
+
+    const result = await pool.query(
+      `UPDATE stays SET
+        title = COALESCE($1, title),
+        location = COALESCE($2, location),
+        city = COALESCE($3, city),
+        country = COALESCE($4, country),
+        category = COALESCE($5, category),
+        max_guests = COALESCE($6, max_guests),
+        bedrooms = COALESCE($7, bedrooms),
+        price_usd = COALESCE($8, price_usd),
+        package_flight_usd = COALESCE($9, package_flight_usd),
+        arrival_addon_usd = COALESCE($10, arrival_addon_usd),
+        badge = COALESCE($11, badge),
+        specs = COALESCE($12, specs),
+        description = COALESCE($13, description),
+        vibe_note = COALESCE($14, vibe_note),
+        wifi_mbps = COALESCE($15, wifi_mbps),
+        power_backup = COALESCE($16, power_backup),
+        best_suite = COALESCE($17, best_suite),
+        amenities = COALESCE($18, amenities),
+        keywords = COALESCE($19, keywords),
+        image = COALESCE($20, image),
+        gallery = COALESCE($21, gallery)
+       WHERE id = $22
+       RETURNING *`,
+      [
+        title ?? null,
+        location ?? null,
+        city ?? null,
+        country ?? null,
+        category ?? null,
+        maxGuests != null ? Number(maxGuests) : null,
+        bedrooms != null ? Number(bedrooms) : null,
+        priceUSD != null ? Number(priceUSD) : null,
+        packageFlightUSD != null ? Number(packageFlightUSD) : null,
+        arrivalAddonUSD != null ? Number(arrivalAddonUSD) : null,
+        badge ?? null,
+        specs ?? null,
+        description ?? null,
+        vibeNote ?? null,
+        wifiMbps != null ? Number(wifiMbps) : null,
+        powerBackup ?? null,
+        bestSuite ?? null,
+        Array.isArray(amenities) ? amenities : null,
+        Array.isArray(keywords) ? keywords : null,
+        image ?? null,
+        Array.isArray(gallery) ? gallery : null,
+        req.params.id,
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Stay not found." });
+    }
+    res.json(formatStay(result.rows[0]));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 6. Delete a Stay
+app.delete("/api/admin/stays/:id", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      "DELETE FROM stays WHERE id = $1 RETURNING id, title",
+      [req.params.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Stay not found." });
+    }
+    res.json({ deleted: true, stay: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 7. List All Users
+app.get("/api/admin/users", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, name, email, role, whatsapp, created_at
+       FROM users
+       ORDER BY created_at DESC`
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8. Promote / Demote User Role
+app.patch("/api/admin/users/:id/role", requireAdmin, async (req, res) => {
+  try {
+    const { role } = req.body;
+    if (!["admin", "user"].includes(role)) {
+      return res.status(400).json({ error: "Role must be 'admin' or 'user'." });
+    }
+    if (Number(req.params.id) === Number(req.user.userId) && role !== "admin") {
+      return res
+        .status(400)
+        .json({ error: "You cannot remove your own admin access." });
+    }
+
+    const result = await pool.query(
+      `UPDATE users SET role = $1 WHERE id = $2 RETURNING id, name, email, role`,
+      [role, req.params.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
