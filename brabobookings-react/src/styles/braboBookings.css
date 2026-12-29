@@ -1481,6 +1481,17 @@ body {
   .brabo-app {
     padding-bottom: 68px;
   }
+
+  .navbar { /* replace with your header/nav class name */
+    padding-top: calc(14px + env(safe-area-inset-top));
+    padding-bottom: 12px;
+  }
+
+  .navbar-top-row { /* if your logo + USD/EUR are in a top row above the search pill */
+    margin-bottom: 10px;
+  }
+
+  
   /* Signature Packages Mobile Polish */
   .packages-section {
     padding: 2.5rem 0;
