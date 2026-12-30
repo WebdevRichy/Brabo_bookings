@@ -5,7 +5,7 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "./db.js";
-import { sendBookingEmails } from "./email.js";
+import { sendBookingEmails, sendSplitPaymentEmails } from "./email.js";
 
 dotenv.config();
 
@@ -677,7 +677,7 @@ app.post("/api/bookings", async (req, res) => {
       splitCount: validSplit,
       status,
       bookingMode,
-    });
+    }).catch((err) => console.error("Booking email error:", err.message));
 
     res.status(201).json({ bookingId, status, holdExpiresAt });
   } catch (err) {
@@ -733,6 +733,30 @@ app.post("/api/bookings/:id/splits/:splitId/pay", async (req, res) => {
         .json({ error: "Guest name and email are required." });
     }
 
+    // Auto-expire overdue 48h holds before accepting payment
+    await pool.query(
+      `UPDATE bookings
+       SET status = 'expired'
+       WHERE id = $1
+         AND status = 'group_hold'
+         AND hold_expires_at IS NOT NULL
+         AND hold_expires_at <= NOW()`,
+      [id]
+    );
+
+    const statusCheck = await pool.query(
+      "SELECT status FROM bookings WHERE id = $1",
+      [id]
+    );
+    if (statusCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+    if (statusCheck.rows[0].status !== "group_hold") {
+      return res.status(400).json({
+        error: `This booking is currently ${statusCheck.rows[0].status} and cannot accept split payments.`,
+      });
+    }
+
     const updateRes = await pool.query(
       `UPDATE split_payments
        SET guest_name = $1,
@@ -779,9 +803,31 @@ app.post("/api/bookings/:id/splits/:splitId/pay", async (req, res) => {
       [id]
     );
 
+    const booking = bookingRes.rows[0];
+    const splits = splitsRes.rows;
+    const paidCount = splits.filter((s) => s.status === "paid").length;
+
+    // Notify organizer (and payer / group on completion) without blocking checkout response
+    sendSplitPaymentEmails({
+      bookingId: booking.id,
+      stayTitle: booking.stay_title,
+      checkIn: String(booking.check_in).slice(0, 10),
+      checkOut: String(booking.check_out).slice(0, 10),
+      organizerName: booking.guest_name,
+      organizerEmail: booking.guest_email,
+      payerName: guestName.trim(),
+      payerEmail: guestEmail.trim(),
+      amountUSD: Number(updateRes.rows[0].amount_usd),
+      totalUSD: Number(booking.total_usd),
+      paidCount,
+      splitCount: Number(booking.split_count),
+      allPaid,
+      splits,
+    }).catch((err) => console.error("Split email error:", err.message));
+
     res.json({
-      ...bookingRes.rows[0],
-      splits: splitsRes.rows,
+      ...booking,
+      splits,
       allPaid,
     });
   } catch (err) {
