@@ -18,7 +18,6 @@ export default function CheckoutPage() {
     nights,
     user,
     createBooking,
-    setToastMessage,
   } = useBooking();
 
   const stay = stays.find((item) => item.slug === slug);
@@ -69,15 +68,6 @@ export default function CheckoutPage() {
   const totalUSD = preTax + serviceFee;
   const perPersonUSD = Math.round(totalUSD / splitCount);
 
-  const handleCopySplitLink = () => {
-    const shareText = `Join my Brabo Bookings trip to ${stay.title} (${checkIn} -> ${checkOut}). Your ${splitCount}-way split share is ${formatPrice(
-      perPersonUSD,
-      currency
-    )}: ${window.location.href}`;
-    navigator.clipboard?.writeText(shareText);
-    setToastMessage("Group split-pay invite copied to clipboard");
-  };
-
   const handlePlaceBooking = async (e) => {
     e.preventDefault();
     setBookingError("");
@@ -115,7 +105,7 @@ export default function CheckoutPage() {
   return (
     <section className="page-section">
       <div className="container">
-        <div className="-topbar">
+        <div className="detail-topbar">
           <Link to={`/stay/${stay.slug}`} className="back-link">
             ← Back to {stay.title}
           </Link>
@@ -233,13 +223,20 @@ export default function CheckoutPage() {
                 </div>
 
                 {splitCount > 1 && (
-                  <button
-                    type="button"
-                    className="split-share-btn"
-                    onClick={handleCopySplitLink}
+                  <p
+                    style={{
+                      margin: "0.65rem 0 0",
+                      fontSize: "0.82rem",
+                      color: "var(--accent-terracotta)",
+                      fontWeight: 500,
+                    }}
                   >
-                    <span aria-hidden="true">⧉</span> Copy Group Invite Link
-                  </button>
+                    You&apos;ll pay your 1/{splitCount} share (
+                    {formatPrice(perPersonUSD, currency)}) now to place the 48h
+                    hold, then get a live payment link on the next screen for the
+                    other {splitCount - 1}{" "}
+                    {splitCount - 1 === 1 ? "guest" : "guests"}.
+                  </p>
                 )}
               </div>
             </div>

@@ -14,7 +14,6 @@ const app = express();
 const PORT = process.env.PORT || 5050;
 const JWT_SECRET = process.env.JWT_SECRET || "brabo_dev_secret";
 
-
 const allowedOrigins = (
   process.env.ALLOWED_ORIGINS ||
   "http://localhost:5173,http://127.0.0.1:5173,https://brabobookings.com,https://www.brabobookings.com"
@@ -368,7 +367,6 @@ app.delete("/api/stays/:id/reviews/:reviewId", requireAuth, async (req, res) => 
 });
 
 // ==================== 3. AUTH ROUTES ====================
-
 app.post("/api/auth/register", async (req, res) => {
   try {
     const { name, email, password, whatsapp = "" } = req.body;
@@ -580,14 +578,12 @@ app.post("/api/bookings", async (req, res) => {
 
     // Fetch real stay pricing from Neon (never trust client-submitted totals)
     const stayRes = await pool.query(
-  "SELECT title, price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1",
-  [stayId]
-);
+      "SELECT title, price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1",
+      [stayId]
+    );
     if (stayRes.rows.length === 0) {
       return res.status(404).json({ error: "Stay not found." });
     }
-
-    
 
     const stayRow = stayRes.rows[0];
     const calcNights = Math.max(
@@ -668,20 +664,20 @@ app.post("/api/bookings", async (req, res) => {
     }
 
     sendBookingEmails({
-  bookingId,
-  stayTitle: stayRow.title,
-  guestName,
-  guestEmail,
-  guestWhatsapp,
-  checkIn,
-  checkOut,
-  nights: calcNights,
-  guestsCount,
-  totalUSD: verifiedTotalUSD,
-  splitCount: validSplit,
-  status,
-  bookingMode,
-});
+      bookingId,
+      stayTitle: stayRow.title,
+      guestName,
+      guestEmail,
+      guestWhatsapp,
+      checkIn,
+      checkOut,
+      nights: calcNights,
+      guestsCount,
+      totalUSD: verifiedTotalUSD,
+      splitCount: validSplit,
+      status,
+      bookingMode,
+    });
 
     res.status(201).json({ bookingId, status, holdExpiresAt });
   } catch (err) {
@@ -1020,7 +1016,7 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
       category = "Coastal",
       maxGuests = 2,
       bedrooms = 1,
-      rating = 4.9,
+      rating = 0,
       reviews = 0,
       priceUSD,
       packageFlightUSD = 0,
@@ -1029,7 +1025,7 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
       specs = "",
       description = "",
       vibeNote = "",
-      wifiMbps = 100,
+      wifiMbps = "100 Mbps Fiber",
       powerBackup = "24/7 Inverter + Generator",
       bestSuite = "",
       lat = 0,
@@ -1041,12 +1037,13 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
     } = req.body;
 
     if (!title || !location || !priceUSD) {
-      return res
-        .status(400)
-        .json({ error: "Title, location, and nightly price (USD) are required." });
+      return res.status(400).json({
+        error: "Title, location, and nightly price (USD) are required.",
+      });
     }
 
-    const finalSlug = slug?.trim() || `${slugify(title)}-${Date.now().toString().slice(-4)}`;
+    const finalSlug =
+      slug?.trim() || `${slugify(title)}-${Date.now().toString().slice(-4)}`;
 
     const result = await pool.query(
       `INSERT INTO stays (
@@ -1075,22 +1072,24 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
         specs,
         description,
         vibeNote,
-        Number(wifiMbps),
+        String(wifiMbps ?? "").trim(),
         powerBackup,
         bestSuite,
-        Number(lat),
-        Number(lng),
-        Array.isArray(amenities) ? amenities : [],
-        Array.isArray(keywords) ? keywords : [],
+        Number(lat) || 0,
+        Number(lng) || 0,
+        JSON.stringify(Array.isArray(amenities) ? amenities : []),
+        JSON.stringify(Array.isArray(keywords) ? keywords : []),
         image,
-        Array.isArray(gallery) ? gallery : [],
+        JSON.stringify(Array.isArray(gallery) ? gallery : []),
       ]
     );
 
     res.status(201).json(formatStay(result.rows[0]));
   } catch (err) {
     if (err.code === "23505") {
-      return res.status(409).json({ error: "A stay with that slug already exists." });
+      return res
+        .status(409)
+        .json({ error: "A stay with that slug already exists." });
     }
     res.status(500).json({ error: err.message });
   }
@@ -1117,6 +1116,8 @@ app.put("/api/admin/stays/:id", requireAdmin, async (req, res) => {
       wifiMbps,
       powerBackup,
       bestSuite,
+      lat,
+      lng,
       amenities,
       keywords,
       image,
@@ -1142,11 +1143,13 @@ app.put("/api/admin/stays/:id", requireAdmin, async (req, res) => {
         wifi_mbps = COALESCE($15, wifi_mbps),
         power_backup = COALESCE($16, power_backup),
         best_suite = COALESCE($17, best_suite),
-        amenities = COALESCE($18, amenities),
-        keywords = COALESCE($19, keywords),
-        image = COALESCE($20, image),
-        gallery = COALESCE($21, gallery)
-       WHERE id = $22
+        lat = COALESCE($18, lat),
+        lng = COALESCE($19, lng),
+        amenities = COALESCE($20, amenities),
+        keywords = COALESCE($21, keywords),
+        image = COALESCE($22, image),
+        gallery = COALESCE($23, gallery)
+       WHERE id = $24
        RETURNING *`,
       [
         title ?? null,
@@ -1163,13 +1166,19 @@ app.put("/api/admin/stays/:id", requireAdmin, async (req, res) => {
         specs ?? null,
         description ?? null,
         vibeNote ?? null,
-        wifiMbps != null ? Number(wifiMbps) : null,
+        wifiMbps != null ? String(wifiMbps).trim() : null,
         powerBackup ?? null,
         bestSuite ?? null,
-        Array.isArray(amenities) ? amenities : null,
-        Array.isArray(keywords) ? keywords : null,
+        lat != null && lat !== "" && Number.isFinite(Number(lat))
+          ? Number(lat)
+          : null,
+        lng != null && lng !== "" && Number.isFinite(Number(lng))
+          ? Number(lng)
+          : null,
+        Array.isArray(amenities) ? JSON.stringify(amenities) : null,
+        Array.isArray(keywords) ? JSON.stringify(keywords) : null,
         image ?? null,
-        Array.isArray(gallery) ? gallery : null,
+        Array.isArray(gallery) ? JSON.stringify(gallery) : null,
         req.params.id,
       ]
     );
