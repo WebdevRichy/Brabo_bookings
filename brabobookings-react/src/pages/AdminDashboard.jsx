@@ -3,8 +3,11 @@ import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5050";
+const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
+  .replace(/\/+$/, "")
+  .replace(/\/api$/, "");
 
+  
 const EMPTY_STAY = {
   title: "",
   location: "",
