@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
-import { formatPrice } from "../data/staysData";
+import { formatPrice, formatRating } from "../data/staysData";
 
 export default function CompactStayCard({ stay }) {
   const { currency, wishlistIds, toggleWishlist } = useBooking();
@@ -30,7 +30,7 @@ export default function CompactStayCard({ stay }) {
         <h3 className="compact-title">{stay.title}</h3>
         <p className="compact-meta">
           {formatPrice(stay.priceUSD * 2, currency)} for 2 nights · ★{" "}
-          {stay.rating}
+          {formatRating(stay.rating)}
         </p>
       </Link>
     </article>

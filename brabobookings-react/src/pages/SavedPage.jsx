@@ -1,12 +1,11 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
-import { STAYS_DATA } from "../data/staysData";
 import StayCard from "../components/StayCard";
 
 export default function SavedPage() {
-  const { wishlistIds, clearWishlist } = useBooking();
-  const savedStays = STAYS_DATA.filter((stay) => wishlistIds.includes(stay.id));
+  const { stays, wishlistIds, clearWishlist } = useBooking();
+  const savedStays = stays.filter((stay) => wishlistIds.includes(stay.id));
 
   return (
     <section className="page-section">

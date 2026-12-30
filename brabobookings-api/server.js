@@ -204,7 +204,171 @@ app.get("/api/stays/:id/booked-dates", async (req, res) => {
   }
 });
 
+// Helper: recalculate and persist stay average rating & review count
+async function recalculateStayRating(stayId) {
+  const statsRes = await pool.query(
+    `SELECT COUNT(*)::int AS review_count,
+            COALESCE(ROUND(AVG(rating)::numeric, 2), 0) AS avg_rating
+     FROM reviews
+     WHERE stay_id = $1`,
+    [stayId]
+  );
+
+  const reviewCount = statsRes.rows[0].review_count;
+  const avgRating = Number(statsRes.rows[0].avg_rating);
+
+  await pool.query(
+    `UPDATE stays
+     SET rating = $1, reviews = $2
+     WHERE id = $3`,
+    [avgRating, reviewCount, stayId]
+  );
+
+  return { rating: avgRating, reviews: reviewCount };
+}
+
+// Get all reviews for a stay
+app.get("/api/stays/:id/reviews", async (req, res) => {
+  try {
+    const stayId = Number(req.params.id);
+    if (!Number.isInteger(stayId)) {
+      return res.status(400).json({ error: "Invalid stay ID." });
+    }
+
+    const result = await pool.query(
+      `SELECT r.id,
+              r.stay_id,
+              r.user_id,
+              r.guest_name,
+              r.rating,
+              r.comment,
+              r.created_at,
+              EXISTS (
+                SELECT 1
+                FROM bookings b
+                JOIN users u ON u.id = r.user_id
+                WHERE b.stay_id = r.stay_id
+                  AND b.status IN ('confirmed', 'group_hold')
+                  AND (b.user_id = r.user_id OR LOWER(b.guest_email) = LOWER(u.email))
+              ) AS verified_guest
+       FROM reviews r
+       WHERE r.stay_id = $1
+       ORDER BY r.created_at DESC`,
+      [stayId]
+    );
+
+    res.json(
+      result.rows.map((r) => ({
+        id: r.id,
+        stayId: r.stay_id,
+        userId: r.user_id,
+        guestName: r.guest_name,
+        rating: r.rating,
+        comment: r.comment,
+        createdAt: r.created_at,
+        verifiedGuest: r.verified_guest,
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Submit or update a stay review (signed-in users)
+app.post("/api/stays/:id/reviews", requireAuth, async (req, res) => {
+  try {
+    const stayId = Number(req.params.id);
+    const rating = Number(req.body.rating);
+    const comment = String(req.body.comment || "").trim();
+
+    if (!Number.isInteger(stayId)) {
+      return res.status(400).json({ error: "Invalid stay ID." });
+    }
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res
+        .status(400)
+        .json({ error: "Rating must be a whole number between 1 and 5." });
+    }
+
+    const [stayCheck, userRes] = await Promise.all([
+      pool.query("SELECT id FROM stays WHERE id = $1", [stayId]),
+      pool.query("SELECT name FROM users WHERE id = $1", [req.user.userId]),
+    ]);
+
+    if (stayCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Stay not found." });
+    }
+
+    const guestName =
+      userRes.rows[0]?.name || req.user.email.split("@")[0] || "Brabo Guest";
+
+    const upsertRes = await pool.query(
+      `INSERT INTO reviews (stay_id, user_id, guest_name, rating, comment)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (stay_id, user_id)
+       DO UPDATE SET
+         guest_name = EXCLUDED.guest_name,
+         rating = EXCLUDED.rating,
+         comment = EXCLUDED.comment,
+         created_at = NOW()
+       RETURNING id, stay_id, user_id, guest_name, rating, comment, created_at`,
+      [stayId, req.user.userId, guestName, rating, comment]
+    );
+
+    const stayStats = await recalculateStayRating(stayId);
+    const saved = upsertRes.rows[0];
+
+    res.status(201).json({
+      review: {
+        id: saved.id,
+        stayId: saved.stay_id,
+        userId: saved.user_id,
+        guestName: saved.guest_name,
+        rating: saved.rating,
+        comment: saved.comment,
+        createdAt: saved.created_at,
+      },
+      stayStats,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete a review (author or admin) and recalculate stay rating
+app.delete("/api/stays/:id/reviews/:reviewId", requireAuth, async (req, res) => {
+  try {
+    const stayId = Number(req.params.id);
+    const reviewId = Number(req.params.reviewId);
+
+    const existing = await pool.query(
+      "SELECT id, user_id FROM reviews WHERE id = $1 AND stay_id = $2",
+      [reviewId, stayId]
+    );
+
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: "Review not found." });
+    }
+
+    const isOwner = Number(existing.rows[0].user_id) === Number(req.user.userId);
+    const isAdmin = req.user.role === "admin";
+    if (!isOwner && !isAdmin) {
+      return res
+        .status(403)
+        .json({ error: "You can only delete your own review." });
+    }
+
+    await pool.query("DELETE FROM reviews WHERE id = $1", [reviewId]);
+    const stayStats = await recalculateStayRating(stayId);
+
+    res.json({ deleted: true, stayStats });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ==================== 3. AUTH ROUTES ====================
+
 app.post("/api/auth/register", async (req, res) => {
   try {
     const { name, email, password, whatsapp = "" } = req.body;

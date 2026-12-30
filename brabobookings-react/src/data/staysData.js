@@ -439,3 +439,9 @@ export function searchStays(
     return matchesCategory && matchesPrice && matchesGuests && haystack.includes(q);
   });
 }
+
+export function formatRating(rating) {
+  const n = Number(rating);
+  if (!Number.isFinite(n) || n <= 0) return "New";
+  return Number.isInteger(n) ? n.toFixed(2) : String(Number(n.toFixed(2)));
+}

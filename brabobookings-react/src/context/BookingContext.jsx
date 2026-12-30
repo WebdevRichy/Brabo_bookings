@@ -17,6 +17,7 @@ const KEYS = {
   wishlist: "brabo_wishlist_v2",
   user: "brabo_user_v2",
   token: "brabo_token",
+  staysCache: "brabo_stays_cache_v1",
 };
 
 const getOffsetDate = (daysFromToday) => {
@@ -26,8 +27,15 @@ const getOffsetDate = (daysFromToday) => {
 };
 
 export function BookingProvider({ children }) {
-  // Live Stays from Neon PostgreSQL (with instant local fallback)
-  const [stays, setStays] = useState(STAYS_DATA);
+  // Load last live Neon stays from cache immediately; fall back to STAYS_DATA only if API fails
+  const [stays, setStays] = useState(() => {
+    try {
+      const cached = localStorage.getItem(KEYS.staysCache);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
   const [staysLoading, setStaysLoading] = useState(true);
   const [apiConnected, setApiConnected] = useState(false);
 
@@ -75,16 +83,22 @@ export function BookingProvider({ children }) {
 
   const [toastMessage, setToastMessage] = useState("");
 
-  // 1. Fetch live stays from Express + Neon (reusable after admin edits)
+  // 1. Fetch live stays from Express + Neon and update cache
   const refreshStays = async () => {
     try {
       const data = await api.getStays();
       if (Array.isArray(data) && data.length > 0) {
         setStays(data);
+        try {
+          localStorage.setItem(KEYS.staysCache, JSON.stringify(data));
+        } catch {
+          // Ignore storage quota errors
+        }
         setApiConnected(true);
       }
     } catch {
       setApiConnected(false);
+      setStays((prev) => (prev.length > 0 ? prev : STAYS_DATA));
     } finally {
       setStaysLoading(false);
     }

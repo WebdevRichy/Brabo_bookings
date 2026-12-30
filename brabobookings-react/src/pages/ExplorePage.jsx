@@ -1,11 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useBooking } from "../context/BookingContext";
-import {
-  STAYS_DATA,
-  CATEGORIES,
-  searchStays,
-  formatPrice,
-} from "../data/staysData";
+import { CATEGORIES, searchStays, formatPrice } from "../data/staysData";
 import StayCard from "../components/StayCard";
 import StayMap from "../components/StayMap";
 
@@ -13,6 +8,8 @@ const PAGE_SIZE = 12;
 
 export default function ExplorePage() {
   const {
+    stays,
+    staysLoading,
     searchQuery,
     setSearchQuery,
     activeCategory,
@@ -35,7 +32,7 @@ export default function ExplorePage() {
   }, [searchQuery, activeCategory, maxPriceUSD, guestsCount, sortBy]);
 
   const results = useMemo(() => {
-    const filtered = searchStays(STAYS_DATA, {
+    const filtered = searchStays(stays, {
       query: searchQuery,
       category: activeCategory,
       maxPriceUSD,
@@ -52,7 +49,7 @@ export default function ExplorePage() {
       return [...filtered].sort((a, b) => b.rating - a.rating);
     }
     return filtered;
-  }, [searchQuery, activeCategory, maxPriceUSD, guestsCount, sortBy]);
+  }, [stays, searchQuery, activeCategory, maxPriceUSD, guestsCount, sortBy]);
 
   const visibleStays = results.slice(0, visibleCount);
   const hasMore = visibleCount < results.length;
@@ -71,7 +68,7 @@ export default function ExplorePage() {
     setSortBy("recommended");
   };
 
-  const featuredMapStay = results[0] || STAYS_DATA[0];
+  const featuredMapStay = results[0] || stays[0];
   const conciergeWhatsApp = `https://wa.me/?text=${encodeURIComponent(
     `Hi Brabo Concierge, can you source a boutique stay in "${searchQuery}" for ${guestsCount} guests?`
   )}`;
@@ -210,7 +207,7 @@ export default function ExplorePage() {
           )}
         </div>
 
-        {showMap && (
+        {showMap && featuredMapStay && (
           <div style={{ marginBottom: "2rem" }}>
             <StayMap
               coords={featuredMapStay.coords}
@@ -220,7 +217,12 @@ export default function ExplorePage() {
           </div>
         )}
 
-        {results.length === 0 ? (
+        {staysLoading && stays.length === 0 ? (
+          <div className="empty-state">
+            <h3>Loading sanctuaries...</h3>
+            <p>Syncing live availability from our curated collection.</p>
+          </div>
+        ) : results.length === 0 ? (
           <div className="empty-state">
             <h3>
               {searchQuery

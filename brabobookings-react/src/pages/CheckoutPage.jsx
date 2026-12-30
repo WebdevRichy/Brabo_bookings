@@ -9,6 +9,7 @@ export default function CheckoutPage() {
 
   const {
     stays,
+    staysLoading,
     currency,
     bookingMode,
     checkIn,
@@ -31,6 +32,19 @@ export default function CheckoutPage() {
   const [splitCount, setSplitCount] = useState(1);
   const [paymentRail, setPaymentRail] = useState("stripe");
   const [submitting, setSubmitting] = useState(false);
+
+  if (staysLoading && !stay) {
+    return (
+      <section className="page-section">
+        <div className="container">
+          <div className="empty-state">
+            <h3>Loading checkout...</h3>
+            <p>Preparing your reservation details.</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (!stay) {
     return (

@@ -1,8 +1,7 @@
 import React, { useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
-import StayCard from "../components/StayCard";
-import { STAYS_DATA, LOCATION_SHELVES, CATEGORIES, searchStays } from "../data/staysData";
+import { LOCATION_SHELVES, CATEGORIES, formatRating } from "../data/staysData";
 import CompactStayCard from "../components/CompactStayCard";
 
 const QUICK_DESTINATIONS = [
@@ -16,6 +15,7 @@ const QUICK_DESTINATIONS = [
 
 export default function HomePage() {
   const {
+    stays,
     bookingMode,
     setBookingMode,
     searchQuery,
@@ -31,15 +31,22 @@ export default function HomePage() {
   } = useBooking();
   const navigate = useNavigate();
 
-  const previewStays = useMemo(
-    () =>
-      searchStays(STAYS_DATA, {
-        query: searchQuery,
-        category: activeCategory,
-        minGuests: guestsCount,
-      }),
-    [searchQuery, activeCategory, guestsCount]
-  );
+  // Populate destination shelves using live stays from Neon
+  const liveShelves = useMemo(() => {
+    return LOCATION_SHELVES.map((shelf) => {
+      const shelfStayIds = new Set(shelf.stays.map((s) => s.id));
+      const matchedStays = stays.filter(
+        (s) =>
+          shelfStayIds.has(s.id) ||
+          (shelf.city &&
+            (s.city?.toLowerCase() === shelf.city.toLowerCase() ||
+              s.location?.toLowerCase().includes(shelf.city.toLowerCase())))
+      );
+      return { ...shelf, stays: matchedStays };
+    }).filter((shelf) => shelf.stays.length > 0);
+  }, [stays]);
+
+  const featuredStay = stays[0];
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -56,9 +63,10 @@ export default function HomePage() {
               <div className="hero-copy-main">
                 <p className="eyebrow">Africa &amp; The Mediterranean</p>
                 <h1 className="hero-title">
-  Book the villa.<br />
-  <em>Split</em> the stay.
-</h1>
+                  Book the villa.
+                  <br />
+                  <em>Split</em> the stay.
+                </h1>
                 <p className="hero-subtitle">
                   Hand-vetted coastal villas &amp; flight-plus-stay escapes—pay
                   in full or split up to 4 ways.
@@ -81,21 +89,17 @@ export default function HomePage() {
               </div>
             </div>
 
-            <Link
-              to="/stay/zuri-cliffside-sanctuary-zanzibar"
-              className="hero-card"
-            >
-              <img
-                src="https://images.unsplash.com/photo-1582719508461-905c673771fd?auto=format&fit=crop&w=1000&q=80"
-                alt="The Zuri Cliffside Sanctuary overlooking turquoise ocean water"
-              />
-              <div className="hero-card-caption">
-                <span>
-                  <strong>Featured:</strong> The Zuri Cliffside, Zanzibar
-                </span>
-                <span className="hero-rating">★ 4.96 →</span>
-              </div>
-            </Link>
+            {featuredStay && (
+              <Link to={`/stay/${featuredStay.slug}`} className="hero-card">
+                <img src={featuredStay.image} alt={featuredStay.title} />
+                <div className="hero-card-caption">
+                  <span>
+                    <strong>Featured:</strong> {featuredStay.title}
+                  </span>
+                  <span className="hero-rating">★ {formatRating(featuredStay.rating)} →</span>
+                </div>
+              </Link>
+            )}
           </div>
 
           {/* UNIVERSAL SEARCH WIDGET */}
@@ -206,7 +210,6 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* CURATED STAYS (HORIZONTAL CAROUSEL ON MOBILE, GRID ON LAPTOP) */}
       {/* 10 LOCATION SHELVES (10 COMPACT STAYS EACH) */}
       <section className="shelves-section" id="stays">
         <div className="container">
@@ -232,36 +235,38 @@ export default function HomePage() {
             </div>
           </div>
 
-          {LOCATION_SHELVES.filter(
-            (shelf) =>
-              activeCategory === "All" || shelf.category === activeCategory
-          ).map((shelf) => (
-            <div key={shelf.id} className="location-shelf">
-              <div className="shelf-header">
-                <button
-                  type="button"
-                  className="shelf-title-btn"
-                  onClick={() => {
-                    setSearchQuery(shelf.city);
-                    navigate("/explore");
-                  }}
-                >
-                  <span>{shelf.heading}</span>
-                  <span className="shelf-arrow">→</span>
-                </button>
-              </div>
+          {liveShelves
+            .filter(
+              (shelf) =>
+                activeCategory === "All" || shelf.category === activeCategory
+            )
+            .map((shelf) => (
+              <div key={shelf.id} className="location-shelf">
+                <div className="shelf-header">
+                  <button
+                    type="button"
+                    className="shelf-title-btn"
+                    onClick={() => {
+                      setSearchQuery(shelf.city);
+                      navigate("/explore");
+                    }}
+                  >
+                    <span>{shelf.heading}</span>
+                    <span className="shelf-arrow">→</span>
+                  </button>
+                </div>
 
-              <div className="shelf-track">
-                {shelf.stays.map((stay) => (
-                  <CompactStayCard key={stay.id} stay={stay} />
-                ))}
+                <div className="shelf-track">
+                  {shelf.stays.map((stay) => (
+                    <CompactStayCard key={stay.id} stay={stay} />
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
 
           <div className="section-cta-center">
             <Link to="/explore" className="btn-ghost">
-              Explore All 100 Sanctuaries &amp; Map View →
+              Explore All {stays.length} Sanctuaries &amp; Map View →
             </Link>
           </div>
         </div>

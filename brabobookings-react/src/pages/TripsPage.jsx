@@ -1,13 +1,13 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
-import { STAYS_DATA, formatPrice } from "../data/staysData";
+import { formatPrice } from "../data/staysData";
 import StayCard from "../components/StayCard";
 
 export default function TripsPage() {
-  const { savedTrips, removeTrip, wishlistIds, currency } = useBooking();
+  const { stays, savedTrips, removeTrip, wishlistIds, currency } = useBooking();
 
-  const wishlistedStays = STAYS_DATA.filter((s) => wishlistIds.includes(s.id));
+  const wishlistedStays = stays.filter((s) => wishlistIds.includes(s.id));
 
   return (
     <section className="page-section">
@@ -90,7 +90,9 @@ export default function TripsPage() {
                           to={`/confirmation/${trip.bookingId}`}
                           className="concierge-link"
                         >
-                          {trip.splitCount > 1 ? "Receipt & Split Link" : "View Receipt"}
+                          {trip.splitCount > 1
+                            ? "Receipt & Split Link"
+                            : "View Receipt"}
                         </Link>
                         <a
                           href={`https://wa.me/?text=${waMessage}`}
@@ -103,7 +105,10 @@ export default function TripsPage() {
                         <button
                           type="button"
                           className="btn-ghost"
-                          style={{ padding: "0.4rem 0.85rem", fontSize: "0.78rem" }}
+                          style={{
+                            padding: "0.4rem 0.85rem",
+                            fontSize: "0.78rem",
+                          }}
                           onClick={() => removeTrip(trip.bookingId)}
                         >
                           Cancel

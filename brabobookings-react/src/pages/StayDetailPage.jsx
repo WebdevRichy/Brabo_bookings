@@ -1,15 +1,23 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
-import { STAYS_DATA, formatPrice } from "../data/staysData";
+import { formatPrice } from "../data/staysData";
 import { useBooking } from "../context/BookingContext";
 import StayMap from "../components/StayMap";
+
+const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
+  .replace(/\/+$/, "")
+  .replace(/\/api$/, "");
 
 export default function StayDetailPage() {
   const { slug } = useParams();
   const navigate = useNavigate();
-  const stay = STAYS_DATA.find((item) => item.slug === slug);
 
   const {
+    stays,
+    staysLoading,
+    refreshStays,
+    user,
+    setToastMessage,
     currency,
     bookingMode,
     setBookingMode,
@@ -24,7 +32,134 @@ export default function StayDetailPage() {
     toggleWishlist,
   } = useBooking();
 
+  const stay = stays.find((item) => item.slug === slug);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+
+  // Dynamic Guest Reviews state
+  const [reviewsList, setReviewsList] = useState([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [selectedRating, setSelectedRating] = useState(5);
+  const [hoverRating, setHoverRating] = useState(0);
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+
+  const fetchReviews = useCallback(async (stayId) => {
+    setReviewsLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/stays/${stayId}/reviews`);
+      if (res.ok) {
+        const data = await res.json();
+        setReviewsList(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      // Silently keep existing list if offline
+    } finally {
+      setReviewsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setActivePhotoIndex(0);
+    if (stay?.id) {
+      fetchReviews(stay.id);
+    }
+  }, [stay?.id, fetchReviews]);
+
+  // Pre-fill form if the signed-in user already reviewed this stay
+  const myExistingReview = user
+    ? reviewsList.find((r) => Number(r.userId) === Number(user.id))
+    : null;
+
+  useEffect(() => {
+    if (myExistingReview) {
+      setSelectedRating(myExistingReview.rating);
+      setReviewComment(myExistingReview.comment || "");
+    } else {
+      setSelectedRating(5);
+      setReviewComment("");
+    }
+  }, [myExistingReview?.id, stay?.id]);
+
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    if (!stay || !user) return;
+
+    const token = localStorage.getItem("brabo_token");
+    if (!token) {
+      setReviewError("Please sign in again to submit a review.");
+      return;
+    }
+
+    setReviewSubmitting(true);
+    setReviewError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/stays/${stay.id}/reviews`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          rating: selectedRating,
+          comment: reviewComment.trim(),
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not submit review.");
+      }
+
+      await Promise.all([fetchReviews(stay.id), refreshStays()]);
+      setToastMessage(
+        myExistingReview
+          ? "Your review has been updated"
+          : "Thank you! Your review is now live"
+      );
+    } catch (err) {
+      setReviewError(err.message || "Failed to submit review.");
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
+  const handleDeleteReview = async (reviewId) => {
+    if (!stay) return;
+    const token = localStorage.getItem("brabo_token");
+    if (!token) return;
+
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/stays/${stay.id}/reviews/${reviewId}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error || "Could not delete review.");
+      }
+      await Promise.all([fetchReviews(stay.id), refreshStays()]);
+      setToastMessage("Review deleted");
+    } catch (err) {
+      setReviewError(err.message || "Failed to delete review.");
+    }
+  };
+
+  if (staysLoading && !stay) {
+    return (
+      <section className="page-section">
+        <div className="container">
+          <div className="empty-state">
+            <h3>Loading sanctuary...</h3>
+            <p>Fetching live availability and property details.</p>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (!stay) {
     return (
@@ -53,13 +188,13 @@ export default function StayDetailPage() {
 
   const todayStr = new Date().toISOString().slice(0, 10);
 
-const getNextDay = (dateStr) => {
-  const d = new Date(dateStr);
-  d.setDate(d.getDate() + 1);
-  return d.toISOString().slice(0, 10);
-};
+  const getNextDay = (dateStr) => {
+    const d = new Date(dateStr);
+    d.setDate(d.getDate() + 1);
+    return d.toISOString().slice(0, 10);
+  };
 
-const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
+  const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
 
   return (
     <section className="page-section">
@@ -85,9 +220,14 @@ const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
           </p>
           <h1 className="detail-title">{stay.title}</h1>
           <p className="detail-submeta">
-            {stay.location} · ★ {stay.rating} ({stay.reviews} verified reviews) ·{" "}
-            {stay.bedrooms} {stay.bedrooms === 1 ? "Bedroom" : "Bedrooms"} · Up
-            to {stay.maxGuests} Guests
+            {stay.location} ·{" "}
+            {stay.reviews > 0
+              ? `★ ${Number(stay.rating).toFixed(2)} (${stay.reviews} ${
+                  stay.reviews === 1 ? "review" : "reviews"
+                })`
+              : "New Sanctuary"}{" "}
+            · {stay.bedrooms} {stay.bedrooms === 1 ? "Bedroom" : "Bedrooms"} ·
+            Up to {stay.maxGuests} Guests
           </p>
         </div>
 
@@ -118,7 +258,9 @@ const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
             <div className="detail-block">
               <h2 className="detail-block-heading">Editorial Overview</h2>
               <p className="detail-description">{stay.description}</p>
-              <p className="detail-vibe-quote">“{stay.vibeNote}”</p>
+              {stay.vibeNote && (
+                <p className="detail-vibe-quote">“{stay.vibeNote}”</p>
+              )}
             </div>
 
             {/* VERIFIED FIELD DOSSIER */}
@@ -146,7 +288,7 @@ const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
             <div className="detail-block">
               <h2 className="detail-block-heading">Included Amenities</h2>
               <div className="amenity-tags">
-                {stay.amenities.map((item) => (
+                {(stay.amenities || []).map((item) => (
                   <span key={item} className="amenity-tag">
                     ✓ {item}
                   </span>
@@ -155,12 +297,309 @@ const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
             </div>
 
             {/* INTERACTIVE MAP */}
+            {stay.coords && (
+              <div className="detail-block">
+                <StayMap
+                  coords={stay.coords}
+                  title={stay.title}
+                  location={stay.location}
+                />
+              </div>
+            )}
+
+            {/* GUEST REVIEWS */}
             <div className="detail-block">
-              <StayMap
-                coords={stay.coords}
-                title={stay.title}
-                location={stay.location}
-              />
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "baseline",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                  marginBottom: "1rem",
+                }}
+              >
+                <h2 className="detail-block-heading" style={{ marginBottom: 0 }}>
+                  Guest Reviews{" "}
+                  {reviewsList.length > 0 ? `(${reviewsList.length})` : ""}
+                </h2>
+                {stay.reviews > 0 && (
+                  <span
+                    style={{
+                      fontWeight: 600,
+                      color: "var(--accent-terracotta)",
+                      fontSize: "0.95rem",
+                    }}
+                  >
+                    ★ {Number(stay.rating).toFixed(2)} average
+                  </span>
+                )}
+              </div>
+
+              {/* REVIEW FORM */}
+              {user ? (
+                <form
+                  onSubmit={handleSubmitReview}
+                  style={{
+                    padding: "1.25rem",
+                    borderRadius: "16px",
+                    border: "1px solid rgba(0, 0, 0, 0.08)",
+                    background: "rgba(255, 255, 255, 0.6)",
+                    marginBottom: "1.5rem",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "0.5rem",
+                      marginBottom: "0.85rem",
+                    }}
+                  >
+                    <strong style={{ fontSize: "0.95rem" }}>
+                      {myExistingReview
+                        ? "Update Your Rating & Review"
+                        : "Rate This Sanctuary"}
+                    </strong>
+
+                    <div
+                      style={{ display: "flex", alignItems: "center", gap: "0.2rem" }}
+                      aria-label="Star rating"
+                    >
+                      {[1, 2, 3, 4, 5].map((star) => {
+                        const active = star <= (hoverRating || selectedRating);
+                        return (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setSelectedRating(star)}
+                            onMouseEnter={() => setHoverRating(star)}
+                            onMouseLeave={() => setHoverRating(0)}
+                            style={{
+                              background: "none",
+                              border: "none",
+                              cursor: "pointer",
+                              fontSize: "1.45rem",
+                              lineHeight: 1,
+                              padding: "0.15rem",
+                              color: active
+                                ? "var(--accent-terracotta)"
+                                : "#d4cfc7",
+                              transition: "transform 0.12s ease",
+                            }}
+                            aria-label={`Rate ${star} out of 5`}
+                          >
+                            ★
+                          </button>
+                        );
+                      })}
+                      <span
+                        style={{
+                          marginLeft: "0.4rem",
+                          fontSize: "0.82rem",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {selectedRating}/5
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="field-box" style={{ marginBottom: "0.85rem" }}>
+                    <label htmlFor="stay-review-comment">
+                      Your Experience (Optional)
+                    </label>
+                    <textarea
+                      id="stay-review-comment"
+                      rows={3}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Share notes on the architecture, Wi-Fi, hospitality, or sunset views..."
+                      style={{
+                        width: "100%",
+                        resize: "vertical",
+                        border: "none",
+                        outline: "none",
+                        background: "transparent",
+                        fontFamily: "inherit",
+                        fontSize: "0.92rem",
+                      }}
+                    />
+                  </div>
+
+                  {reviewError && (
+                    <p
+                      style={{
+                        color: "var(--accent-terracotta)",
+                        fontSize: "0.84rem",
+                        fontWeight: 600,
+                        marginBottom: "0.75rem",
+                      }}
+                    >
+                      {reviewError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={reviewSubmitting}
+                    style={{ padding: "0.65rem 1.35rem", fontSize: "0.88rem" }}
+                  >
+                    {reviewSubmitting
+                      ? "Saving..."
+                      : myExistingReview
+                      ? "Update Review"
+                      : "Post Review"}
+                  </button>
+                </form>
+              ) : (
+                <p
+                  style={{
+                    fontSize: "0.9rem",
+                    color: "var(--text-muted)",
+                    marginBottom: "1.25rem",
+                    padding: "1rem 1.2rem",
+                    borderRadius: "12px",
+                    border: "1px dashed rgba(0, 0, 0, 0.14)",
+                  }}
+                >
+                  Sign in from the top navigation bar to rate this sanctuary and
+                  leave a review.
+                </p>
+              )}
+
+              {/* REVIEWS LIST */}
+              {reviewsLoading ? (
+                <p style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
+                  Loading guest reviews...
+                </p>
+              ) : reviewsList.length === 0 ? (
+                <p style={{ color: "var(--text-muted)", fontSize: "0.9rem" }}>
+                  No written guest reviews yet. Be the first to rate {stay.title}.
+                </p>
+              ) : (
+                <div style={{ display: "grid", gap: "1rem" }}>
+                  {reviewsList.map((rev) => {
+                    const canDelete =
+                      user &&
+                      (Number(user.id) === Number(rev.userId) ||
+                        user.role === "admin");
+
+                    return (
+                      <article
+                        key={rev.id}
+                        style={{
+                          padding: "1.1rem 1.25rem",
+                          borderRadius: "14px",
+                          border: "1px solid rgba(0, 0, 0, 0.08)",
+                          background: "#fff",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            flexWrap: "wrap",
+                            gap: "0.5rem",
+                            marginBottom: "0.45rem",
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "0.55rem",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <strong style={{ fontSize: "0.94rem" }}>
+                              {rev.guestName}
+                            </strong>
+                            {rev.verifiedGuest && (
+                              <span
+                                style={{
+                                  fontSize: "0.72rem",
+                                  fontWeight: 600,
+                                  padding: "0.18rem 0.55rem",
+                                  borderRadius: "999px",
+                                  background: "rgba(198, 93, 59, 0.12)",
+                                  color: "var(--accent-terracotta)",
+                                }}
+                              >
+                                ✓ Verified Guest
+                              </span>
+                            )}
+                            <span
+                              style={{
+                                fontSize: "0.78rem",
+                                color: "var(--text-muted)",
+                              }}
+                            >
+                              {new Date(rev.createdAt).toLocaleDateString(
+                                undefined,
+                                {
+                                  month: "short",
+                                  day: "numeric",
+                                  year: "numeric",
+                                }
+                              )}
+                            </span>
+                          </div>
+
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "0.75rem",
+                            }}
+                          >
+                            <span
+                              style={{
+                                color: "var(--accent-terracotta)",
+                                fontWeight: 700,
+                                fontSize: "0.9rem",
+                              }}
+                            >
+                              {"★".repeat(rev.rating)}
+                              {"☆".repeat(5 - rev.rating)}
+                            </span>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="btn-ghost"
+                                onClick={() => handleDeleteReview(rev.id)}
+                                style={{
+                                  padding: "0.2rem 0.6rem",
+                                  fontSize: "0.74rem",
+                                }}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {rev.comment && (
+                          <p
+                            style={{
+                              margin: 0,
+                              fontSize: "0.92rem",
+                              lineHeight: 1.55,
+                              color: "var(--text-main)",
+                            }}
+                          >
+                            {rev.comment}
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 

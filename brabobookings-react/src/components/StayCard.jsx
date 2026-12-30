@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
-import { formatPrice } from "../data/staysData";
+import { formatPrice, formatRating } from "../data/staysData";
 import ShimmerImage from "./ShimmerImage";
 
 export default function StayCard({ stay }) {
@@ -39,7 +39,8 @@ export default function StayCard({ stay }) {
         <div className="stay-top-meta">
           <span>{stay.location}</span>
           <span>
-            ★ {stay.rating} ({stay.reviews})
+            ★ {formatRating(stay.rating)}
+{stay.reviews > 0 ? ` (${stay.reviews})` : ""}
           </span>
         </div>
 
