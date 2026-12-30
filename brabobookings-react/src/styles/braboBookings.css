@@ -1727,7 +1727,17 @@ body {
     padding: 1px 5px;
     border-radius: var(--radius-pill);
   }
+
+  /* Hide the entire inline booking widget on mobile */
+  .booking-widget-wrapper {
+    display: none;
+  }
+  .hero,
+  .booking-widget-wrapper {
+    display: none;
+  }
 }
+
 
 /* ================= SMALL PHONES (<= 520px) ================= */
 @media (max-width: 520px) {
@@ -1786,6 +1796,12 @@ body {
 /* ================= AIRBNB-STYLE HORIZONTAL SHELVES ================= */
 .shelves-section {
   padding: 2.5rem 0 4rem;
+}
+
+@media (max-width: 768px) {
+  .shelves-section {
+    padding: 0.5rem 0 3rem;
+  }
 }
 
 .location-shelf {
