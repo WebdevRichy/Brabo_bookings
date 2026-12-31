@@ -5,7 +5,11 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "./db.js";
-import { sendBookingEmails, sendSplitPaymentEmails } from "./email.js";
+import {
+  sendBookingEmails,
+  sendSplitPaymentEmails,
+  sendCheckInVoucherEmail,
+} from "./email.js";
 
 dotenv.config();
 
@@ -1028,23 +1032,79 @@ app.get("/api/admin/bookings", requireAdmin, async (req, res) => {
   }
 });
 
-// 3. Update Booking Status & Hotel Confirmation Code
+// 3. Update Booking Status & Hotel Confirmation Code (auto-emails voucher on new/updated code)
 app.patch("/api/admin/bookings/:id", requireAdmin, async (req, res) => {
   try {
     const { status, hotelConfirmationCode } = req.body;
+
+    const existingRes = await pool.query(
+      "SELECT hotel_confirmation_code FROM bookings WHERE id = $1",
+      [req.params.id]
+    );
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: "Booking not found." });
+    }
+
+    const prevCode = (existingRes.rows[0].hotel_confirmation_code || "").trim();
+    const cleanedCode =
+      hotelConfirmationCode !== undefined && hotelConfirmationCode !== null
+        ? String(hotelConfirmationCode).trim()
+        : null;
+
     const result = await pool.query(
       `UPDATE bookings
        SET status = COALESCE($1, status),
            hotel_confirmation_code = COALESCE($2, hotel_confirmation_code)
        WHERE id = $3
        RETURNING *`,
-      [status || null, hotelConfirmationCode ?? null, req.params.id]
+      [status || null, cleanedCode, req.params.id]
     );
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: "Booking not found." });
+    const updated = result.rows[0];
+    const nextCode = (updated.hotel_confirmation_code || "").trim();
+    const shouldSendVoucher =
+      Boolean(nextCode) &&
+      nextCode !== prevCode &&
+      !["cancelled", "expired"].includes(updated.status);
+
+    if (shouldSendVoucher) {
+      const [stayRes, splitsRes] = await Promise.all([
+        pool.query("SELECT title, location FROM stays WHERE id = $1", [
+          updated.stay_id,
+        ]),
+        pool.query(
+          "SELECT guest_email, status FROM split_payments WHERE booking_id = $1",
+          [updated.id]
+        ),
+      ]);
+
+      const formatISO = (val) =>
+        val instanceof Date
+          ? val.toISOString().slice(0, 10)
+          : String(val).slice(0, 10);
+
+      sendCheckInVoucherEmail({
+        bookingId: updated.id,
+        hotelConfirmationCode: nextCode,
+        stayTitle: stayRes.rows[0]?.title || "Your Brabo Sanctuary",
+        stayLocation: stayRes.rows[0]?.location || "",
+        guestName: updated.guest_name,
+        guestEmail: updated.guest_email,
+        checkIn: formatISO(updated.check_in),
+        checkOut: formatISO(updated.check_out),
+        nights: updated.nights,
+        guestsCount: updated.guests_count,
+        arrivalAddon: updated.arrival_addon,
+        splits: splitsRes.rows,
+      }).catch((err) =>
+        console.error("Check-in voucher email error:", err.message)
+      );
     }
-    res.json(result.rows[0]);
+
+    res.json({
+      ...updated,
+      voucherEmailTriggered: shouldSendVoucher,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

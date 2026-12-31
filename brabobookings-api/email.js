@@ -13,15 +13,22 @@ const FRONTEND_URL = (
   process.env.FRONTEND_URL || "https://brabobookings-react.vercel.app"
 ).replace(/\/+$/, "");
 
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function safeSend(label, payload) {
   if (!resend) return;
   try {
     const result = await resend.emails.send(payload);
     if (result?.error) {
-      console.error(`${label} failed:`, result.error.message || result.error);
+      console.error(
+        `❌ ${label} -> ${payload.to} failed:`,
+        result.error.message || result.error
+      );
+    } else {
+      console.log(`✅ ${label} -> ${payload.to} sent (id: ${result?.data?.id})`);
     }
   } catch (err) {
-    console.error(`${label} failed:`, err.message);
+    console.error(`❌ ${label} -> ${payload.to} failed:`, err.message);
   }
 }
 
@@ -69,6 +76,8 @@ export async function sendBookingEmails({
       </div>
     `,
   });
+
+  await delay(600);
 
   // 2. Guest Receipt
   await safeSend("Guest receipt email", {
@@ -129,7 +138,7 @@ export async function sendSplitPaymentEmails({
   const organizerFirst = (organizerName || "there").split(" ")[0];
   const payerFirst = (payerName || "there").split(" ")[0];
 
-  const jobs = [];
+  const queue = [];
 
   if (allPaid) {
     // 1. Final confirmation email to organizer & every guest in the group
@@ -140,8 +149,9 @@ export async function sendSplitPaymentEmails({
     );
 
     recipients.forEach((to) => {
-      jobs.push(
-        safeSend(`Split completed email (${to})`, {
+      queue.push({
+        label: `Split completed email (${to})`,
+        payload: {
           from: FROM_EMAIL,
           to,
           subject: `Booking Confirmed: All ${splitCount} shares paid for ${stayTitle} (${bookingId})`,
@@ -164,34 +174,38 @@ export async function sendSplitPaymentEmails({
               <p style="font-size: 12px; color: #777;">Reference: ${bookingId}</p>
             </div>
           `,
-        })
-      );
+        },
+      });
     });
 
     // 2. Admin Alert that group hold converted to Confirmed
-    jobs.push(
-      safeSend("Admin split completed email", {
-        from: FROM_EMAIL,
-        to: ADMIN_EMAIL,
-        subject: `Group Booking Confirmed: ${stayTitle} (${bookingId})`,
-        html: `
-          <div style="font-family: sans-serif; color: #1e1e1e; max-width: 560px;">
-            <h2 style="color: #c85a32;">All Split Shares Paid — Booking Confirmed</h2>
-            <p><strong>Booking ID:</strong> ${bookingId}</p>
-            <p><strong>Property:</strong> ${stayTitle}</p>
-            <p><strong>Dates:</strong> ${checkIn} → ${checkOut}</p>
-            <p><strong>Organizer:</strong> ${organizerName} (${organizerEmail})</p>
-            <p><strong>Final Share Paid By:</strong> ${payerName} (${payerEmail})</p>
-            <p><strong>Total Collected:</strong> $${Number(totalUSD).toLocaleString()} USD (${splitCount}/${splitCount} paid)</p>
-          </div>
-        `,
-      })
-    );
+    if (!recipients.some((r) => r.toLowerCase() === ADMIN_EMAIL.toLowerCase())) {
+      queue.push({
+        label: "Admin split completed email",
+        payload: {
+          from: FROM_EMAIL,
+          to: ADMIN_EMAIL,
+          subject: `Group Booking Confirmed: ${stayTitle} (${bookingId})`,
+          html: `
+            <div style="font-family: sans-serif; color: #1e1e1e; max-width: 560px;">
+              <h2 style="color: #c85a32;">All Split Shares Paid — Booking Confirmed</h2>
+              <p><strong>Booking ID:</strong> ${bookingId}</p>
+              <p><strong>Property:</strong> ${stayTitle}</p>
+              <p><strong>Dates:</strong> ${checkIn} → ${checkOut}</p>
+              <p><strong>Organizer:</strong> ${organizerName} (${organizerEmail})</p>
+              <p><strong>Final Share Paid By:</strong> ${payerName} (${payerEmail})</p>
+              <p><strong>Total Collected:</strong> $${Number(totalUSD).toLocaleString()} USD (${splitCount}/${splitCount} paid)</p>
+            </div>
+          `,
+        },
+      });
+    }
   } else {
     // 1. Progress update to the trip organizer
     if (organizerEmail) {
-      jobs.push(
-        safeSend("Organizer split update email", {
+      queue.push({
+        label: "Organizer split update email",
+        payload: {
           from: FROM_EMAIL,
           to: organizerEmail,
           subject: `${payerName} paid their share for ${stayTitle} (${paidCount}/${splitCount} paid)`,
@@ -214,8 +228,8 @@ export async function sendSplitPaymentEmails({
               <p style="font-size: 12px; color: #777;">Reference: ${bookingId}</p>
             </div>
           `,
-        })
-      );
+        },
+      });
     }
 
     // 2. Receipt to the friend who just paid
@@ -223,8 +237,9 @@ export async function sendSplitPaymentEmails({
       payerEmail &&
       payerEmail.toLowerCase() !== organizerEmail?.toLowerCase()
     ) {
-      jobs.push(
-        safeSend("Guest split receipt email", {
+      queue.push({
+        label: "Guest split receipt email",
+        payload: {
           from: FROM_EMAIL,
           to: payerEmail,
           subject: `Share Received: $${Number(amountUSD).toLocaleString()} for ${stayTitle} (${bookingId})`,
@@ -248,14 +263,15 @@ export async function sendSplitPaymentEmails({
               <p style="font-size: 12px; color: #777;">Reference: ${bookingId}</p>
             </div>
           `,
-        })
-      );
+        },
+      });
     }
 
-    // 3. Admin progress note (only when organizer isn't already ADMIN_EMAIL to avoid duplicates)
+    // 3. Admin progress note (only when organizer isn't already ADMIN_EMAIL)
     if (organizerEmail?.toLowerCase() !== ADMIN_EMAIL.toLowerCase()) {
-      jobs.push(
-        safeSend("Admin split progress email", {
+      queue.push({
+        label: "Admin split progress email",
+        payload: {
           from: FROM_EMAIL,
           to: ADMIN_EMAIL,
           subject: `Split Share Paid (${paidCount}/${splitCount}): ${stayTitle} (${bookingId})`,
@@ -268,10 +284,102 @@ export async function sendSplitPaymentEmails({
               <p><strong>Progress:</strong> ${paidCount} of ${splitCount} paid (${remaining} remaining)</p>
             </div>
           `,
-        })
-      );
+        },
+      });
     }
   }
 
-  await Promise.allSettled(jobs);
+  for (let i = 0; i < queue.length; i++) {
+    await safeSend(queue[i].label, queue[i].payload);
+    if (i < queue.length - 1) await delay(600);
+  }
+}
+
+export async function sendCheckInVoucherEmail({
+  bookingId,
+  hotelConfirmationCode,
+  stayTitle,
+  stayLocation,
+  guestName,
+  guestEmail,
+  checkIn,
+  checkOut,
+  nights,
+  guestsCount,
+  arrivalAddon = false,
+  splits = [],
+}) {
+  if (!resend) {
+    console.log("RESEND_API_KEY not set — skipping check-in voucher email.");
+    return;
+  }
+
+  const bookingLink = `${FRONTEND_URL}/confirmation/${bookingId}`;
+  const firstName = (guestName || "there").split(" ")[0];
+
+  const recipients = Array.from(
+    new Set(
+      [
+        guestEmail,
+        ...splits
+          .filter((s) => s.status === "paid" && s.guest_email)
+          .map((s) => s.guest_email),
+      ].filter(Boolean)
+    )
+  );
+
+  for (let i = 0; i < recipients.length; i++) {
+    const to = recipients[i];
+    await safeSend(`Check-in voucher email (${to})`, {
+      from: FROM_EMAIL,
+      to,
+      subject: `Official Check-In Voucher: ${stayTitle} (${hotelConfirmationCode})`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #1e1e1e; max-width: 560px; margin: 0 auto; line-height: 1.6;">
+          <p style="font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #c85a32; margin-bottom: 6px;">
+            Brabo Bookings · Check-In Voucher
+          </p>
+          <h2 style="font-family: Georgia, serif; font-size: 26px; margin: 0 0 12px;">
+            Your stay at ${stayTitle} is ready, ${firstName}.
+          </h2>
+          <p style="color: #555; margin: 0 0 20px;">
+            Present the official property confirmation code below at reception upon arrival.
+          </p>
+
+          <div style="background: #f2ece1; border: 1px solid rgba(30,30,30,0.1); border-radius: 14px; padding: 18px 20px; text-align: center; margin-bottom: 20px;">
+            <span style="display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #66615a; margin-bottom: 6px;">
+              Property Confirmation Code
+            </span>
+            <strong style="font-family: monospace; font-size: 24px; letter-spacing: 0.08em; color: #1e1e1e;">
+              ${hotelConfirmationCode}
+            </strong>
+          </div>
+
+          <div style="background: #faf7f2; border: 1px solid rgba(30,30,30,0.08); border-radius: 14px; padding: 16px 18px; font-size: 14px; margin-bottom: 22px;">
+            <p style="margin: 0 0 6px;"><strong>Property:</strong> ${stayTitle}${stayLocation ? ` · ${stayLocation}` : ""}</p>
+            <p style="margin: 0 0 6px;"><strong>Dates:</strong> ${checkIn} → ${checkOut} (${nights} ${Number(nights) === 1 ? "night" : "nights"})</p>
+            <p style="margin: 0 0 6px;"><strong>Guests:</strong> ${guestsCount}</p>
+            ${
+              arrivalAddon
+                ? `<p style="margin: 0 0 6px;"><strong>Arrival Transfer:</strong> Included (private airport pickup)</p>`
+                : ""
+            }
+            <p style="margin: 0;"><strong>Brabo Reference:</strong> ${bookingId}</p>
+          </div>
+
+          <p style="margin: 24px 0;">
+            <a href="${bookingLink}" style="background: #1e1e1e; color: #ffffff; padding: 12px 22px; border-radius: 999px; text-decoration: none; font-size: 14px; font-weight: 600;">
+              Open Full Itinerary
+            </a>
+          </p>
+
+          <p style="font-size: 12px; color: #777;">
+            Need airport coordination or early check-in? Reply directly to our concierge desk with reference ${bookingId}.
+          </p>
+        </div>
+      `,
+    });
+
+    if (i < recipients.length - 1) await delay(600);
+  }
 }
