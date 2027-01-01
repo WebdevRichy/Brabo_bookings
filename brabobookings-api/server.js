@@ -132,6 +132,66 @@ function formatStay(row) {
   };
 }
 
+// Helper: validate promo code against subtotal
+async function evaluatePromoCode(rawCode, subtotalUSD) {
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) {
+    return { valid: false, error: "Enter a promo code." };
+  }
+
+  const res = await pool.query(
+    `SELECT * FROM promo_codes WHERE UPPER(code) = $1 LIMIT 1`,
+    [code]
+  );
+  if (res.rows.length === 0) {
+    return { valid: false, error: "Invalid promo code." };
+  }
+
+  const promo = res.rows[0];
+  if (!promo.is_active) {
+    return { valid: false, error: "This promo code is inactive." };
+  }
+  if (promo.expires_at && new Date(promo.expires_at) <= new Date()) {
+    return { valid: false, error: "This promo code has expired." };
+  }
+  if (
+    promo.max_uses !== null &&
+    Number(promo.used_count) >= Number(promo.max_uses)
+  ) {
+    return {
+      valid: false,
+      error: "This promo code has reached its usage limit.",
+    };
+  }
+
+  const minSubtotal = Number(promo.min_subtotal_usd || 0);
+  if (Number(subtotalUSD) < minSubtotal) {
+    return {
+      valid: false,
+      error: `Minimum stay subtotal of $${minSubtotal} required for ${promo.code}.`,
+    };
+  }
+
+  const value = Number(promo.discount_value);
+  const rawDiscount =
+    promo.discount_type === "percent"
+      ? Math.round((Number(subtotalUSD) * value) / 100)
+      : Math.round(value);
+
+  const discountUSD = Math.min(Math.max(0, rawDiscount), Number(subtotalUSD));
+
+  return {
+    valid: true,
+    promo: {
+      id: promo.id,
+      code: promo.code,
+      discountType: promo.discount_type,
+      discountValue: value,
+      discountUSD,
+    },
+  };
+}
+
 // ==================== 1. HEALTH CHECK ====================
 app.get("/api/health", async (req, res) => {
   try {
@@ -793,6 +853,24 @@ app.get("/api/me/reviews", requireAuth, async (req, res) => {
   }
 });
 
+// ==================== 3c. PUBLIC PROMO CODE VALIDATION ====================
+app.post("/api/promo-codes/validate", async (req, res) => {
+  try {
+    const { code, subtotalUSD } = req.body;
+    const result = await evaluatePromoCode(code, Number(subtotalUSD || 0));
+    if (!result.valid) {
+      return res.status(400).json({ error: result.error });
+    }
+    const finalSubtotalUSD = Math.max(
+      0,
+      Number(subtotalUSD || 0) - result.promo.discountUSD
+    );
+    res.json({ ...result.promo, finalSubtotalUSD });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ==================== 4. BOOKINGS & SPLIT-PAY ROUTES ====================
 app.post("/api/bookings", async (req, res) => {
   try {
@@ -811,6 +889,7 @@ app.post("/api/bookings", async (req, res) => {
       currencyPaid = "USD",
       splitCount = 1,
       paymentRail = "stripe",
+      promoCode = null,
     } = req.body;
 
     // Reject past check-in dates or invalid ranges
@@ -881,7 +960,19 @@ app.post("/api/bookings", async (req, res) => {
     const arrivalCost = arrivalAddon ? stayRow.arrival_addon_usd : 0;
     const preTax = baseSubtotal + flightCost + arrivalCost;
     const serviceFee = Math.round(preTax * 0.08);
-    const verifiedTotalUSD = preTax + serviceFee;
+
+    // Server-side promo code verification
+    let appliedPromo = null;
+    if (promoCode && String(promoCode).trim()) {
+      const promoCheck = await evaluatePromoCode(promoCode, preTax);
+      if (!promoCheck.valid) {
+        return res.status(400).json({ error: promoCheck.error });
+      }
+      appliedPromo = promoCheck.promo;
+    }
+
+    const discountUSD = appliedPromo ? appliedPromo.discountUSD : 0;
+    const verifiedTotalUSD = Math.max(0, preTax + serviceFee - discountUSD);
     const verifiedPerPersonUSD = Math.round(verifiedTotalUSD / validSplit);
 
     const bookingId = `BRB-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -922,6 +1013,13 @@ app.post("/api/bookings", async (req, res) => {
       ]
     );
 
+    if (appliedPromo) {
+      await pool.query(
+        `UPDATE promo_codes SET used_count = used_count + 1 WHERE id = $1`,
+        [appliedPromo.id]
+      );
+    }
+
     if (validSplit > 1) {
       for (let i = 0; i < validSplit; i++) {
         const isLead = i === 0;
@@ -958,7 +1056,14 @@ app.post("/api/bookings", async (req, res) => {
       bookingMode,
     }).catch((err) => console.error("Booking email error:", err.message));
 
-    res.status(201).json({ bookingId, status, holdExpiresAt });
+    res.status(201).json({
+      bookingId,
+      status,
+      holdExpiresAt,
+      totalUSD: verifiedTotalUSD,
+      discountUSD,
+      promoCode: appliedPromo ? appliedPromo.code : null,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1673,6 +1778,91 @@ app.patch("/api/admin/users/:id/role", requireAdmin, async (req, res) => {
       return res.status(404).json({ error: "User not found." });
     }
     res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 9. Admin Promo Codes CRUD
+app.get("/api/admin/promo-codes", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query("SELECT * FROM promo_codes ORDER BY id DESC");
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/admin/promo-codes", requireAdmin, async (req, res) => {
+  try {
+    const {
+      code,
+      discountType = "percent",
+      discountValue,
+      minSubtotalUSD = 0,
+      maxUses = null,
+      expiresAt = null,
+    } = req.body;
+
+    const cleanCode = String(code || "").trim().toUpperCase();
+    if (!cleanCode || !Number(discountValue) || Number(discountValue) <= 0) {
+      return res
+        .status(400)
+        .json({ error: "Code and a positive discount value are required." });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO promo_codes (
+        code, discount_type, discount_value, min_subtotal_usd, max_uses, expires_at
+      ) VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING *`,
+      [
+        cleanCode,
+        discountType === "fixed" ? "fixed" : "percent",
+        Number(discountValue),
+        Number(minSubtotalUSD || 0),
+        maxUses ? Number(maxUses) : null,
+        expiresAt || null,
+      ]
+    );
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ error: "Promo code already exists." });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch("/api/admin/promo-codes/:id", requireAdmin, async (req, res) => {
+  try {
+    const { isActive } = req.body;
+    const result = await pool.query(
+      `UPDATE promo_codes
+       SET is_active = COALESCE($1, is_active)
+       WHERE id = $2
+       RETURNING *`,
+      [typeof isActive === "boolean" ? isActive : null, req.params.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Promo code not found." });
+    }
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/api/admin/promo-codes/:id", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `DELETE FROM promo_codes WHERE id = $1 RETURNING id`,
+      [req.params.id]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Promo code not found." });
+    }
+    res.json({ deleted: true, id: result.rows[0].id });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

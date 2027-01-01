@@ -31,6 +31,11 @@ export const api = {
     const qs = new URLSearchParams({ checkIn, checkOut }).toString();
     return request(`/stays/unavailable?${qs}`);
   },
+  validatePromoCode: (payload) =>
+    request("/promo-codes/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   register: (payload) =>
     request("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   login: (payload) =>

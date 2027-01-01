@@ -53,6 +53,15 @@ const EMPTY_STAY = {
   lng: "",
 };
 
+const EMPTY_PROMO = {
+  code: "",
+  discountType: "percent",
+  discountValue: 10,
+  minSubtotalUSD: 0,
+  maxUses: "",
+  expiresAt: "",
+};
+
 async function uploadToCloudinary(file) {
   const formData = new FormData();
   formData.append("file", file);
@@ -94,6 +103,11 @@ export default function AdminDashboard() {
   const [bookings, setBookings] = useState([]);
   const [stays, setStays] = useState([]);
   const [users, setUsers] = useState([]);
+  const [promoCodes, setPromoCodes] = useState([]);
+
+  // Promo code creation form
+  const [promoForm, setPromoForm] = useState(EMPTY_PROMO);
+  const [creatingPromo, setCreatingPromo] = useState(false);
 
   // Bookings search & status filter state
   const [bookingSearch, setBookingSearch] = useState("");
@@ -133,16 +147,19 @@ export default function AdminDashboard() {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [statsData, bookingsData, staysData, usersData] = await Promise.all([
-        adminFetch("/api/admin/stats"),
-        adminFetch("/api/admin/bookings"),
-        adminFetch("/api/admin/stays"),
-        adminFetch("/api/admin/users"),
-      ]);
+      const [statsData, bookingsData, staysData, usersData, promosData] =
+        await Promise.all([
+          adminFetch("/api/admin/stats"),
+          adminFetch("/api/admin/bookings"),
+          adminFetch("/api/admin/stays"),
+          adminFetch("/api/admin/users"),
+          adminFetch("/api/admin/promo-codes").catch(() => []),
+        ]);
       setStats(statsData);
       setBookings(Array.isArray(bookingsData) ? bookingsData : []);
       setStays(Array.isArray(staysData) ? staysData : []);
       setUsers(Array.isArray(usersData) ? usersData : []);
+      setPromoCodes(Array.isArray(promosData) ? promosData : []);
 
       const initialEdits = {};
       (bookingsData || []).forEach((b) => {
@@ -284,6 +301,60 @@ export default function AdminDashboard() {
           ? `Booking ${bookingId} updated · Check-in voucher emailed`
           : `Booking ${bookingId} updated`
       );
+      loadAllData();
+    } catch (err) {
+      setToastMessage(err.message);
+    }
+  };
+
+  // ==================== PROMO CODE HANDLERS ====================
+  const handleCreatePromo = async (e) => {
+    e.preventDefault();
+    setCreatingPromo(true);
+    try {
+      await adminFetch("/api/admin/promo-codes", {
+        method: "POST",
+        body: JSON.stringify({
+          code: promoForm.code.trim().toUpperCase(),
+          discountType: promoForm.discountType,
+          discountValue: Number(promoForm.discountValue),
+          minSubtotalUSD: Number(promoForm.minSubtotalUSD || 0),
+          maxUses: promoForm.maxUses ? Number(promoForm.maxUses) : null,
+          expiresAt: promoForm.expiresAt || null,
+        }),
+      });
+      setPromoForm(EMPTY_PROMO);
+      setToastMessage("Promo code created");
+      loadAllData();
+    } catch (err) {
+      setToastMessage(err.message || "Could not create promo code");
+    } finally {
+      setCreatingPromo(false);
+    }
+  };
+
+  const handleTogglePromo = async (promo) => {
+    try {
+      await adminFetch(`/api/admin/promo-codes/${promo.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: !promo.is_active }),
+      });
+      setToastMessage(
+        `${promo.code} ${promo.is_active ? "paused" : "activated"}`
+      );
+      loadAllData();
+    } catch (err) {
+      setToastMessage(err.message);
+    }
+  };
+
+  const handleDeletePromo = async (promo) => {
+    if (!window.confirm(`Delete promo code "${promo.code}"?`)) return;
+    try {
+      await adminFetch(`/api/admin/promo-codes/${promo.id}`, {
+        method: "DELETE",
+      });
+      setToastMessage(`Deleted ${promo.code}`);
       loadAllData();
     } catch (err) {
       setToastMessage(err.message);
@@ -635,6 +706,7 @@ export default function AdminDashboard() {
             { id: "overview", label: "Overview" },
             { id: "bookings", label: `Bookings (${bookings.length})` },
             { id: "stays", label: `Stays (${activeStays.length})` },
+            { id: "promos", label: `Promo Codes (${promoCodes.length})` },
             { id: "users", label: `Users (${users.length})` },
           ].map((tab) => (
             <button
@@ -1156,7 +1228,226 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* ==================== TAB 4: USERS ==================== */}
+            {/* ==================== TAB 4: PROMO CODES ==================== */}
+            {activeTab === "promos" && (
+              <div>
+                <form
+                  onSubmit={handleCreatePromo}
+                  style={{
+                    background: "#fff",
+                    border: "1px solid #e6e1d8",
+                    borderRadius: 14,
+                    padding: 18,
+                    marginBottom: 18,
+                    display: "grid",
+                    gridTemplateColumns:
+                      "repeat(auto-fit, minmax(150px, 1fr))",
+                    gap: 12,
+                    alignItems: "end",
+                  }}
+                >
+                  <label style={labelStyle}>
+                    Code *
+                    <input
+                      required
+                      placeholder="e.g. SUMMER15"
+                      value={promoForm.code}
+                      onChange={(e) =>
+                        setPromoForm({
+                          ...promoForm,
+                          code: e.target.value.toUpperCase(),
+                        })
+                      }
+                      style={inputFull}
+                    />
+                  </label>
+                  <label style={labelStyle}>
+                    Type
+                    <select
+                      value={promoForm.discountType}
+                      onChange={(e) =>
+                        setPromoForm({
+                          ...promoForm,
+                          discountType: e.target.value,
+                        })
+                      }
+                      style={inputFull}
+                    >
+                      <option value="percent">Percent (%)</option>
+                      <option value="fixed">Fixed ($ USD)</option>
+                    </select>
+                  </label>
+                  <label style={labelStyle}>
+                    Value *
+                    <input
+                      required
+                      type="number"
+                      min={1}
+                      value={promoForm.discountValue}
+                      onChange={(e) =>
+                        setPromoForm({
+                          ...promoForm,
+                          discountValue: e.target.value,
+                        })
+                      }
+                      style={inputFull}
+                    />
+                  </label>
+                  <label style={labelStyle}>
+                    Min Subtotal ($)
+                    <input
+                      type="number"
+                      min={0}
+                      value={promoForm.minSubtotalUSD}
+                      onChange={(e) =>
+                        setPromoForm({
+                          ...promoForm,
+                          minSubtotalUSD: e.target.value,
+                        })
+                      }
+                      style={inputFull}
+                    />
+                  </label>
+                  <label style={labelStyle}>
+                    Max Uses
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="Unlimited"
+                      value={promoForm.maxUses}
+                      onChange={(e) =>
+                        setPromoForm({
+                          ...promoForm,
+                          maxUses: e.target.value,
+                        })
+                      }
+                      style={inputFull}
+                    />
+                  </label>
+                  <label style={labelStyle}>
+                    Expires On
+                    <input
+                      type="date"
+                      value={promoForm.expiresAt}
+                      onChange={(e) =>
+                        setPromoForm({
+                          ...promoForm,
+                          expiresAt: e.target.value,
+                        })
+                      }
+                      style={inputFull}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={creatingPromo}
+                    style={{ ...btnPrimary, height: 39 }}
+                  >
+                    {creatingPromo ? "Creating..." : "+ Create Code"}
+                  </button>
+                </form>
+
+                <div
+                  style={{
+                    overflowX: "auto",
+                    background: "#fff",
+                    border: "1px solid #e6e1d8",
+                    borderRadius: 14,
+                  }}
+                >
+                  <table style={tableStyle}>
+                    <thead>
+                      <tr>
+                        <th style={thStyle}>Code</th>
+                        <th style={thStyle}>Discount</th>
+                        <th style={thStyle}>Min Subtotal</th>
+                        <th style={thStyle}>Usage</th>
+                        <th style={thStyle}>Expires</th>
+                        <th style={thStyle}>Status</th>
+                        <th style={thStyle}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {promoCodes.map((p) => (
+                        <tr key={p.id}>
+                          <td style={tdStyle}>
+                            <strong>{p.code}</strong>
+                          </td>
+                          <td style={tdStyle}>
+                            {p.discount_type === "percent"
+                              ? `${Number(p.discount_value)}% off`
+                              : `$${Number(p.discount_value)} off`}
+                          </td>
+                          <td style={tdStyle}>
+                            ${Number(p.min_subtotal_usd || 0).toLocaleString()}
+                          </td>
+                          <td style={tdStyle}>
+                            {p.used_count} / {p.max_uses ?? "∞"}
+                          </td>
+                          <td style={tdStyle}>
+                            {p.expires_at
+                              ? String(p.expires_at).slice(0, 10)
+                              : "Never"}
+                          </td>
+                          <td style={tdStyle}>
+                            <span
+                              style={{
+                                ...badgeStyle,
+                                background: p.is_active ? "#ecfdf5" : "#f1efe9",
+                                color: p.is_active ? "#065f46" : "#666",
+                              }}
+                            >
+                              {p.is_active ? "Active" : "Paused"}
+                            </span>
+                          </td>
+                          <td style={tdStyle}>
+                            <div style={{ display: "flex", gap: 6 }}>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePromo(p)}
+                                style={btnSmall}
+                              >
+                                {p.is_active ? "Pause" : "Activate"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePromo(p)}
+                                style={{
+                                  ...btnDanger,
+                                  padding: "5px 10px",
+                                  borderRadius: 8,
+                                  fontSize: 12,
+                                }}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {promoCodes.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            style={{
+                              ...tdStyle,
+                              textAlign: "center",
+                              color: "#777",
+                              padding: "28px 16px",
+                            }}
+                          >
+                            No promo codes yet. Create one above (e.g.
+                            WELCOME10).
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 5: USERS ==================== */}
             {activeTab === "users" && (
               <div
                 style={{

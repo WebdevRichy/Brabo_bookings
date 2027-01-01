@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatPrice } from "../data/staysData";
 import { useBooking } from "../context/BookingContext";
+import { api } from "../api";
 import "../styles/stayBookingExtras.css";
 
 export default function CheckoutPage() {
@@ -47,6 +48,12 @@ export default function CheckoutPage() {
   const [paymentRail, setPaymentRail] = useState("stripe");
   const [submitting, setSubmitting] = useState(false);
 
+  // Promo code state
+  const [promoInput, setPromoInput] = useState("");
+  const [appliedPromo, setAppliedPromo] = useState(null);
+  const [promoError, setPromoError] = useState("");
+  const [promoLoading, setPromoLoading] = useState(false);
+
   // Sync saved profile details & travel preferences once /api/me hydrates
   useEffect(() => {
     if (!user) return;
@@ -71,6 +78,33 @@ export default function CheckoutPage() {
       setIncludeArrival(prefs.defaultAirportPickup);
     }
   }, [user]);
+
+  const baseSubtotal = stay ? stay.priceUSD * nights : 0;
+  const flightCost =
+    stay && bookingMode === "packages" ? stay.packageFlightUSD : 0;
+  const arrivalCost = stay && includeArrival ? stay.arrivalAddonUSD : 0;
+  const preTax = baseSubtotal + flightCost + arrivalCost;
+  const serviceFee = Math.round(preTax * 0.08);
+  const discountUSD = appliedPromo ? Number(appliedPromo.discountUSD || 0) : 0;
+  const totalUSD = Math.max(0, preTax + serviceFee - discountUSD);
+  const perPersonUSD = Math.round(totalUSD / splitCount);
+
+  // Re-validate applied promo if subtotal changes (e.g. toggling airport pickup)
+  useEffect(() => {
+    if (!appliedPromo?.code || !stay) return;
+    let active = true;
+    api
+      .validatePromoCode({ code: appliedPromo.code, subtotalUSD: preTax })
+      .then((res) => {
+        if (active) setAppliedPromo(res);
+      })
+      .catch(() => {
+        if (active) setAppliedPromo(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [preTax]);
 
   if (staysLoading && !stay) {
     return (
@@ -100,13 +134,31 @@ export default function CheckoutPage() {
     );
   }
 
-  const baseSubtotal = stay.priceUSD * nights;
-  const flightCost = bookingMode === "packages" ? stay.packageFlightUSD : 0;
-  const arrivalCost = includeArrival ? stay.arrivalAddonUSD : 0;
-  const preTax = baseSubtotal + flightCost + arrivalCost;
-  const serviceFee = Math.round(preTax * 0.08);
-  const totalUSD = preTax + serviceFee;
-  const perPersonUSD = Math.round(totalUSD / splitCount);
+  const handleApplyPromo = async () => {
+    const code = promoInput.trim().toUpperCase();
+    if (!code) {
+      setPromoError("Enter a promo or referral code.");
+      return;
+    }
+    setPromoError("");
+    setPromoLoading(true);
+    try {
+      const res = await api.validatePromoCode({ code, subtotalUSD: preTax });
+      setAppliedPromo(res);
+      setPromoInput(res.code);
+    } catch (err) {
+      setAppliedPromo(null);
+      setPromoError(err.message || "Invalid promo code.");
+    } finally {
+      setPromoLoading(false);
+    }
+  };
+
+  const handleRemovePromo = () => {
+    setAppliedPromo(null);
+    setPromoInput("");
+    setPromoError("");
+  };
 
   const handlePlaceBooking = async (e) => {
     e.preventDefault();
@@ -131,6 +183,7 @@ export default function CheckoutPage() {
         splitCount,
         perPersonUSD,
         paymentRail,
+        promoCode: appliedPromo?.code || null,
       };
 
       const confirmedTrip = await createBooking(payload, stay);
@@ -345,6 +398,84 @@ export default function CheckoutPage() {
               </div>
             </div>
 
+            <div className="checkout-card">
+              <h2 className="detail-block-heading">5. Promo or Referral Code</h2>
+              <div
+                style={{
+                  display: "flex",
+                  gap: "0.6rem",
+                  alignItems: "stretch",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div className="field-box" style={{ flex: 1, minWidth: 180 }}>
+                  <label htmlFor="promo-code-input">Discount Code</label>
+                  <input
+                    id="promo-code-input"
+                    type="text"
+                    value={promoInput}
+                    disabled={Boolean(appliedPromo)}
+                    onChange={(e) => {
+                      setPromoInput(e.target.value.toUpperCase());
+                      if (promoError) setPromoError("");
+                    }}
+                    placeholder="e.g. WELCOME10"
+                  />
+                </div>
+                {appliedPromo ? (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={handleRemovePromo}
+                    style={{ alignSelf: "center" }}
+                  >
+                    Remove
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={promoLoading}
+                    onClick={handleApplyPromo}
+                    style={{ alignSelf: "center" }}
+                  >
+                    {promoLoading ? "Checking..." : "Apply Code"}
+                  </button>
+                )}
+              </div>
+
+              {appliedPromo && (
+                <p
+                  style={{
+                    margin: "0.65rem 0 0",
+                    fontSize: "0.82rem",
+                    color: "#065f46",
+                    fontWeight: 600,
+                  }}
+                >
+                  ✓ {appliedPromo.code} applied — saving{" "}
+                  {formatPrice(discountUSD, currency)} (
+                  {appliedPromo.discountType === "percent"
+                    ? `${appliedPromo.discountValue}% off`
+                    : "flat discount"}
+                  )
+                </p>
+              )}
+
+              {promoError && (
+                <p
+                  style={{
+                    margin: "0.65rem 0 0",
+                    fontSize: "0.82rem",
+                    color: "var(--accent-terracotta)",
+                    fontWeight: 600,
+                  }}
+                >
+                  {promoError}
+                </p>
+              )}
+            </div>
+
             <div className="checkout-policy-strip">
               <strong>Cancellation &amp; Stay Terms</strong>
               Free cancellation and 0% rescheduling fees up to 7 days before
@@ -422,6 +553,15 @@ export default function CheckoutPage() {
                 <span>Concierge &amp; Taxes (8%)</span>
                 <span>{formatPrice(serviceFee, currency)}</span>
               </div>
+              {appliedPromo && discountUSD > 0 && (
+                <div
+                  className="summary-row"
+                  style={{ color: "#065f46", fontWeight: 600 }}
+                >
+                  <span>Promo ({appliedPromo.code})</span>
+                  <span>-{formatPrice(discountUSD, currency)}</span>
+                </div>
+              )}
               <div className="summary-row total">
                 <span>Total ({currency})</span>
                 <span>{formatPrice(totalUSD, currency)}</span>
