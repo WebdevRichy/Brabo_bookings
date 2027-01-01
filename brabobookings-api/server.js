@@ -82,6 +82,23 @@ function requireAdmin(req, res, next) {
   }
 }
 
+const NEW_BADGE_DAYS = 14; // change to 30 if you prefer a full month
+
+function resolveBadge(row) {
+  const rawBadge = (row.badge || "").trim();
+  if (rawBadge.toLowerCase() !== "new") return rawBadge;
+  if (!row.created_at) return rawBadge;
+
+  const ageMs = Date.now() - new Date(row.created_at).getTime();
+  const maxAgeMs = NEW_BADGE_DAYS * 24 * 60 * 60 * 1000;
+
+  if (ageMs <= maxAgeMs) return "New";
+  if (Number(row.rating) >= 4.8 && Number(row.reviews) >= 3) {
+    return "Guest favorite";
+  }
+  return "";
+}
+
 // Helper: format DB stay row to match React frontend shape
 function formatStay(row) {
   return {
@@ -99,7 +116,7 @@ function formatStay(row) {
     priceUSD: row.price_usd,
     packageFlightUSD: row.package_flight_usd,
     arrivalAddonUSD: row.arrival_addon_usd,
-    badge: row.badge,
+    badge: resolveBadge(row),
     specs: row.specs,
     description: row.description,
     vibeNote: row.vibe_note,
@@ -137,7 +154,7 @@ app.get("/api/stays", async (req, res) => {
       maxPrice = 2000,
       minGuests = 1,
     } = req.query;
-    const result = await pool.query("SELECT * FROM stays ORDER BY id ASC");
+    const result = await pool.query("SELECT * FROM stays ORDER BY id DESC");
     let stays = result.rows.map(formatStay);
 
     const q = query.trim().toLowerCase();
@@ -1150,6 +1167,8 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
 
     const finalSlug =
       slug?.trim() || `${slugify(title)}-${Date.now().toString().slice(-4)}`;
+    
+    const finalBadge = String(badge || "").trim() || "New";
 
     const result = await pool.query(
       `INSERT INTO stays (
@@ -1174,7 +1193,7 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
         Number(priceUSD),
         Number(packageFlightUSD),
         Number(arrivalAddonUSD),
-        badge,
+        finalBadge,
         specs,
         description,
         vibeNote,
