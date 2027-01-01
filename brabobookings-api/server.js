@@ -117,6 +117,7 @@ function formatStay(row) {
     packageFlightUSD: row.package_flight_usd,
     arrivalAddonUSD: row.arrival_addon_usd,
     badge: resolveBadge(row),
+    isActive: row.is_active !== false,
     specs: row.specs,
     description: row.description,
     vibeNote: row.vibe_note,
@@ -154,7 +155,9 @@ app.get("/api/stays", async (req, res) => {
       maxPrice = 2000,
       minGuests = 1,
     } = req.query;
-    const result = await pool.query("SELECT * FROM stays ORDER BY id DESC");
+    const result = await pool.query(
+      "SELECT * FROM stays WHERE is_active = true ORDER BY id DESC"
+    );
     let stays = result.rows.map(formatStay);
 
     const q = query.trim().toLowerCase();
@@ -186,9 +189,10 @@ app.get("/api/stays", async (req, res) => {
 
 app.get("/api/stays/:slug", async (req, res) => {
   try {
-    const result = await pool.query("SELECT * FROM stays WHERE slug = $1", [
-      req.params.slug,
-    ]);
+    const result = await pool.query(
+      "SELECT * FROM stays WHERE slug = $1 AND is_active = true",
+      [req.params.slug]
+    );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Stay not found" });
     }
@@ -597,13 +601,15 @@ app.post("/api/bookings", async (req, res) => {
       });
     }
 
-    // Fetch real stay pricing from Neon (never trust client-submitted totals)
+    // Fetch real stay pricing from Neon (only allow active stays)
     const stayRes = await pool.query(
-      "SELECT title, price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1",
+      "SELECT title, price_usd, package_flight_usd, arrival_addon_usd FROM stays WHERE id = $1 AND is_active = true",
       [stayId]
     );
     if (stayRes.rows.length === 0) {
-      return res.status(404).json({ error: "Stay not found." });
+      return res
+        .status(404)
+        .json({ error: "This stay is no longer available for booking." });
     }
 
     const stayRow = stayRes.rows[0];
@@ -1012,23 +1018,40 @@ function slugify(text) {
 // 1. Dashboard Overview Stats
 app.get("/api/admin/stats", requireAdmin, async (req, res) => {
   try {
-    const [revRes, bookingsRes, staysRes, usersRes] = await Promise.all([
-      pool.query(
-        `SELECT COALESCE(SUM(total_usd), 0)::int AS total_revenue
-         FROM bookings
-         WHERE status != 'cancelled' AND status != 'expired'`
-      ),
-      pool.query(`SELECT COUNT(*)::int AS total_bookings FROM bookings`),
-      pool.query(`SELECT COUNT(*)::int AS total_stays FROM stays`),
-      pool.query(`SELECT COUNT(*)::int AS total_users FROM users`),
-    ]);
+    const [revRes, bookingsRes, staysRes, archivedRes, usersRes] =
+      await Promise.all([
+        pool.query(
+          `SELECT COALESCE(SUM(total_usd), 0)::int AS total_revenue
+           FROM bookings
+           WHERE status != 'cancelled' AND status != 'expired'`
+        ),
+        pool.query(`SELECT COUNT(*)::int AS total_bookings FROM bookings`),
+        pool.query(
+          `SELECT COUNT(*)::int AS total_stays FROM stays WHERE is_active = true`
+        ),
+        pool.query(
+          `SELECT COUNT(*)::int AS archived_stays FROM stays WHERE is_active = false`
+        ),
+        pool.query(`SELECT COUNT(*)::int AS total_users FROM users`),
+      ]);
 
     res.json({
       totalRevenueUSD: revRes.rows[0].total_revenue,
       totalBookings: bookingsRes.rows[0].total_bookings,
       totalStays: staysRes.rows[0].total_stays,
+      archivedStays: archivedRes.rows[0].archived_stays,
       totalUsers: usersRes.rows[0].total_users,
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 1b. List All Stays for Admin (includes active + archived)
+app.get("/api/admin/stays", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query("SELECT * FROM stays ORDER BY id DESC");
+    res.json(result.rows.map(formatStay));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1167,7 +1190,7 @@ app.post("/api/admin/stays", requireAdmin, async (req, res) => {
 
     const finalSlug =
       slug?.trim() || `${slugify(title)}-${Date.now().toString().slice(-4)}`;
-    
+
     const finalBadge = String(badge || "").trim() || "New";
 
     const result = await pool.query(
@@ -1317,17 +1340,47 @@ app.put("/api/admin/stays/:id", requireAdmin, async (req, res) => {
   }
 });
 
-// 6. Delete a Stay
+// 6. Archive (Soft-Delete) a Stay — preserves all booking history & vouchers
 app.delete("/api/admin/stays/:id", requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
-      "DELETE FROM stays WHERE id = $1 RETURNING id, title",
+      `UPDATE stays
+       SET is_active = false
+       WHERE id = $1 AND is_active = true
+       RETURNING id, title`,
       [req.params.id]
     );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Active stay not found." });
+    }
+
+    await pool.query("DELETE FROM wishlists WHERE stay_id = $1", [
+      req.params.id,
+    ]);
+
+    res.json({ deleted: true, archived: true, stay: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 6b. Restore an Archived Stay
+app.patch("/api/admin/stays/:id/restore", requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `UPDATE stays
+       SET is_active = true
+       WHERE id = $1
+       RETURNING id, title`,
+      [req.params.id]
+    );
+
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Stay not found." });
     }
-    res.json({ deleted: true, stay: result.rows[0] });
+
+    res.json({ restored: true, stay: result.rows[0] });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

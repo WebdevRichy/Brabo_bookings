@@ -36,12 +36,14 @@ export default function AdminDashboard() {
   const { user, setToastMessage, refreshStays } = useBooking();
 
   const [activeTab, setActiveTab] = useState("overview");
+  const [stayFilter, setStayFilter] = useState("active");
   const [loading, setLoading] = useState(true);
 
   const [stats, setStats] = useState({
     totalRevenueUSD: 0,
     totalBookings: 0,
     totalStays: 0,
+    archivedStays: 0,
     totalUsers: 0,
   });
   const [bookings, setBookings] = useState([]);
@@ -78,7 +80,7 @@ export default function AdminDashboard() {
       const [statsData, bookingsData, staysData, usersData] = await Promise.all([
         adminFetch("/api/admin/stats"),
         adminFetch("/api/admin/bookings"),
-        fetch(`${API_BASE}/api/stays`).then((r) => r.json()),
+        adminFetch("/api/admin/stays"),
         adminFetch("/api/admin/users"),
       ]);
       setStats(statsData);
@@ -108,6 +110,10 @@ export default function AdminDashboard() {
       setLoading(false);
     }
   }, [user]);
+
+  const activeStays = stays.filter((s) => s.isActive !== false);
+  const archivedStays = stays.filter((s) => s.isActive === false);
+  const visibleStays = stayFilter === "archived" ? archivedStays : activeStays;
 
   // Guard: Non-admins see an Access Denied screen
   if (!user || user.role !== "admin") {
@@ -165,11 +171,15 @@ export default function AdminDashboard() {
     const edit = bookingEdits[bookingId];
     if (!edit) return;
     try {
-      await adminFetch(`/api/admin/bookings/${bookingId}`, {
+      const updated = await adminFetch(`/api/admin/bookings/${bookingId}`, {
         method: "PATCH",
         body: JSON.stringify(edit),
       });
-      setToastMessage(`Booking ${bookingId} updated`);
+      setToastMessage(
+        updated?.voucherEmailTriggered
+          ? `Booking ${bookingId} updated · Check-in voucher emailed`
+          : `Booking ${bookingId} updated`
+      );
       loadAllData();
     } catch (err) {
       setToastMessage(err.message);
@@ -282,6 +292,7 @@ export default function AdminDashboard() {
           method: "POST",
           body: JSON.stringify(payload),
         });
+        setStayFilter("active");
         setToastMessage("New stay published");
       }
       setShowStayModal(false);
@@ -293,12 +304,28 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleDeleteStay = async (stay) => {
-    if (!window.confirm(`Delete "${stay.title}"? This cannot be undone.`))
+  const handleArchiveStay = async (stay) => {
+    if (
+      !window.confirm(
+        `Archive "${stay.title}"? Guests won't see it, and existing bookings & check-in vouchers stay intact.`
+      )
+    )
       return;
     try {
       await adminFetch(`/api/admin/stays/${stay.id}`, { method: "DELETE" });
-      setToastMessage(`Deleted ${stay.title}`);
+      setToastMessage(`Archived ${stay.title}`);
+      await Promise.all([loadAllData(), refreshStays()]);
+    } catch (err) {
+      setToastMessage(err.message);
+    }
+  };
+
+  const handleRestoreStay = async (stay) => {
+    try {
+      await adminFetch(`/api/admin/stays/${stay.id}/restore`, {
+        method: "PATCH",
+      });
+      setToastMessage(`Restored ${stay.title}`);
       await Promise.all([loadAllData(), refreshStays()]);
     } catch (err) {
       setToastMessage(err.message);
@@ -370,7 +397,7 @@ export default function AdminDashboard() {
         {[
           { id: "overview", label: "Overview" },
           { id: "bookings", label: `Bookings (${bookings.length})` },
-          { id: "stays", label: `Stays (${stays.length})` },
+          { id: "stays", label: `Stays (${activeStays.length})` },
           { id: "users", label: `Users (${users.length})` },
         ].map((tab) => (
           <button
@@ -422,8 +449,13 @@ export default function AdminDashboard() {
                   <strong style={statValue}>{stats.totalBookings}</strong>
                 </div>
                 <div style={statCard}>
-                  <span style={statLabel}>Curated Stays</span>
+                  <span style={statLabel}>Active Stays</span>
                   <strong style={statValue}>{stats.totalStays}</strong>
+                  {stats.archivedStays > 0 && (
+                    <small style={{ color: "#777", fontSize: 12 }}>
+                      {stats.archivedStays} archived
+                    </small>
+                  )}
                 </div>
                 <div style={statCard}>
                   <span style={statLabel}>Registered Accounts</span>
@@ -600,72 +632,156 @@ export default function AdminDashboard() {
 
           {/* ==================== TAB 3: STAYS ==================== */}
           {activeTab === "stays" && (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))",
-                gap: 18,
-              }}
-            >
-              {stays.map((stay) => (
+            <div>
+              {/* Active / Archived Sub-Filter */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 18,
+                }}
+              >
+                <button
+                  onClick={() => setStayFilter("active")}
+                  style={
+                    stayFilter === "active"
+                      ? filterPillActive
+                      : filterPillInactive
+                  }
+                >
+                  Active ({activeStays.length})
+                </button>
+                <button
+                  onClick={() => setStayFilter("archived")}
+                  style={
+                    stayFilter === "archived"
+                      ? filterPillActive
+                      : filterPillInactive
+                  }
+                >
+                  Archived ({archivedStays.length})
+                </button>
+              </div>
+
+              {visibleStays.length === 0 ? (
                 <div
-                  key={stay.id}
                   style={{
                     background: "#fff",
                     border: "1px solid #e6e1d8",
                     borderRadius: 14,
-                    overflow: "hidden",
-                    display: "flex",
-                    flexDirection: "column",
+                    padding: "40px 24px",
+                    textAlign: "center",
+                    color: "#777",
                   }}
                 >
-                  <img
-                    src={stay.image}
-                    alt={stay.title}
-                    style={{
-                      width: "100%",
-                      height: 165,
-                      objectFit: "cover",
-                      background: "#f2eee8",
-                    }}
-                  />
-                  <div
-                    style={{
-                      padding: 16,
-                      flex: 1,
-                      display: "flex",
-                      flexDirection: "column",
-                      justifyContent: "space-between",
-                      gap: 12,
-                    }}
-                  >
-                    <div>
-                      <small style={{ color: "#c85a32", fontWeight: 600 }}>
-                        {stay.category} · {stay.location}
-                      </small>
-                      <h4 style={{ margin: "4px 0 6px" }}>{stay.title}</h4>
-                      <div style={{ fontSize: 14, color: "#444" }}>
-                        <strong>${stay.priceUSD}/night</strong> ·{" "}
-                        {stay.maxGuests} guests · {stay.bedrooms} bd
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button
-                        onClick={() => openEditStay(stay)}
-                        style={{ ...btnSecondary, flex: 1, padding: "8px 12px" }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => handleDeleteStay(stay)}
-                        style={{ ...btnDanger, padding: "8px 12px" }}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
+                  {stayFilter === "archived"
+                    ? "No archived stays. Archived properties appear here and can be restored anytime."
+                    : "No active stays yet."}
                 </div>
-              ))}
+              ) : (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))",
+                    gap: 18,
+                  }}
+                >
+                  {visibleStays.map((stay) => {
+                    const isArchived = stay.isActive === false;
+                    return (
+                      <div
+                        key={stay.id}
+                        style={{
+                          background: "#fff",
+                          border: "1px solid #e6e1d8",
+                          borderRadius: 14,
+                          overflow: "hidden",
+                          display: "flex",
+                          flexDirection: "column",
+                          opacity: isArchived ? 0.85 : 1,
+                        }}
+                      >
+                        <div style={{ position: "relative" }}>
+                          <img
+                            src={stay.image}
+                            alt={stay.title}
+                            style={{
+                              width: "100%",
+                              height: 165,
+                              objectFit: "cover",
+                              background: "#f2eee8",
+                              filter: isArchived ? "grayscale(35%)" : "none",
+                            }}
+                          />
+                          {isArchived ? (
+                            <span style={cardOverlayBadgeMuted}>Archived</span>
+                          ) : stay.badge ? (
+                            <span
+                              style={
+                                stay.badge.toLowerCase() === "new"
+                                  ? cardOverlayBadgeAccent
+                                  : cardOverlayBadgeLight
+                              }
+                            >
+                              {stay.badge}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div
+                          style={{
+                            padding: 16,
+                            flex: 1,
+                            display: "flex",
+                            flexDirection: "column",
+                            justifyContent: "space-between",
+                            gap: 12,
+                          }}
+                        >
+                          <div>
+                            <small style={{ color: "#c85a32", fontWeight: 600 }}>
+                              {stay.category} · {stay.location}
+                            </small>
+                            <h4 style={{ margin: "4px 0 6px" }}>{stay.title}</h4>
+                            <div style={{ fontSize: 14, color: "#444" }}>
+                              <strong>${stay.priceUSD}/night</strong> ·{" "}
+                              {stay.maxGuests} guests · {stay.bedrooms} bd
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button
+                              onClick={() => openEditStay(stay)}
+                              style={{
+                                ...btnSecondary,
+                                flex: 1,
+                                padding: "8px 12px",
+                              }}
+                            >
+                              Edit
+                            </button>
+                            {isArchived ? (
+                              <button
+                                onClick={() => handleRestoreStay(stay)}
+                                style={{ ...btnRestore, padding: "8px 14px" }}
+                              >
+                                Restore
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => handleArchiveStay(stay)}
+                                style={{ ...btnDanger, padding: "8px 12px" }}
+                              >
+                                Archive
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1132,6 +1248,51 @@ const badgeStyle = {
   background: "#f1efe9",
   color: "#333",
 };
+const filterPillActive = {
+  padding: "7px 14px",
+  borderRadius: 999,
+  border: "1px solid #1e1e1e",
+  background: "#1e1e1e",
+  color: "#fff",
+  fontSize: 13,
+  fontWeight: 600,
+  cursor: "pointer",
+};
+const filterPillInactive = {
+  padding: "7px 14px",
+  borderRadius: 999,
+  border: "1px solid #d5cfc4",
+  background: "#fff",
+  color: "#555",
+  fontSize: 13,
+  fontWeight: 500,
+  cursor: "pointer",
+};
+const cardOverlayBadgeBase = {
+  position: "absolute",
+  top: 10,
+  left: 10,
+  padding: "4px 10px",
+  borderRadius: 999,
+  fontSize: 11,
+  fontWeight: 700,
+  letterSpacing: "0.04em",
+};
+const cardOverlayBadgeAccent = {
+  ...cardOverlayBadgeBase,
+  background: "#c85a32",
+  color: "#fff",
+};
+const cardOverlayBadgeLight = {
+  ...cardOverlayBadgeBase,
+  background: "rgba(255,255,255,0.92)",
+  color: "#1e1e1e",
+};
+const cardOverlayBadgeMuted = {
+  ...cardOverlayBadgeBase,
+  background: "rgba(30,30,30,0.8)",
+  color: "#fff",
+};
 const btnPrimary = {
   padding: "10px 18px",
   background: "#1e1e1e",
@@ -1159,6 +1320,16 @@ const btnDanger = {
   borderRadius: 999,
   cursor: "pointer",
   fontSize: 13,
+};
+const btnRestore = {
+  padding: "10px 14px",
+  background: "#ecfdf5",
+  color: "#065f46",
+  border: "1px solid #a7f3d0",
+  borderRadius: 999,
+  cursor: "pointer",
+  fontSize: 13,
+  fontWeight: 600,
 };
 const btnSmall = {
   padding: "6px 12px",
