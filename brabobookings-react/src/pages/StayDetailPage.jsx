@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatPrice } from "../data/staysData";
 import { useBooking } from "../context/BookingContext";
+import { buildConciergeUrl } from "../utils/whatsapp";
 import StayMap from "../components/StayMap";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
@@ -195,6 +196,24 @@ export default function StayDetailPage() {
   };
 
   const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
+
+  const stayConciergeUrl = buildConciergeUrl(
+    [
+      `Hi Brabo Concierge, I have a question about ${stay.title} (${stay.location}):`,
+      checkIn && checkOut
+        ? `• Dates: ${checkIn} → ${checkOut} (${nights} ${
+            nights === 1 ? "night" : "nights"
+          })`
+        : null,
+      `• Guests: ${guestsCount}`,
+      `• Mode: ${
+        bookingMode === "packages" ? "Stay + Flight Bundle" : "Stay Only"
+      }`,
+      `• Link: ${window.location.href}`,
+    ]
+      .filter(Boolean)
+      .join("\n")
+  );
 
   return (
     <section className="page-section">
@@ -716,6 +735,22 @@ export default function StayDetailPage() {
             >
               Continue to Checkout →
             </button>
+
+            <a
+              href={stayConciergeUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="btn-ghost"
+              style={{
+                width: "100%",
+                display: "block",
+                textAlign: "center",
+                marginTop: "0.6rem",
+                boxSizing: "border-box",
+              }}
+            >
+              Ask Concierge on WhatsApp ↗
+            </a>
 
             <p
               style={{

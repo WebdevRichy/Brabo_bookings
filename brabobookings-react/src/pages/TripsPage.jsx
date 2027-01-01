@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 import { formatPrice } from "../data/staysData";
 import StayCard from "../components/StayCard";
+import { buildBookingConciergeUrl } from "../utils/whatsapp";
 
 export default function TripsPage() {
   const { stays, savedTrips, removeTrip, wishlistIds, currency } = useBooking();
@@ -41,9 +42,16 @@ export default function TripsPage() {
         ) : (
           <div className="trips-list-grid" style={{ marginBottom: "3.5rem" }}>
             {savedTrips.map((trip) => {
-              const waMessage = encodeURIComponent(
-                `Hello Brabo Concierge, I am checking in on reservation ${trip.bookingId} at ${trip.stay.title} (${trip.checkIn} to ${trip.checkOut}).`
-              );
+              const conciergeUrl = buildBookingConciergeUrl({
+                bookingId: trip.bookingId,
+                stayTitle: trip.stay.title,
+                checkIn: trip.checkIn,
+                checkOut: trip.checkOut,
+                guestsCount: trip.guestsCount,
+                arrivalAddon: trip.arrivalAddon,
+                hotelConfirmationCode: trip.hotelConfirmationCode,
+                status: trip.status,
+              });
               return (
                 <article className="trip-ticket-card" key={trip.bookingId}>
                   <img
@@ -95,7 +103,7 @@ export default function TripsPage() {
                             : "View Receipt"}
                         </Link>
                         <a
-                          href={`https://wa.me/?text=${waMessage}`}
+                          href={conciergeUrl}
                           target="_blank"
                           rel="noreferrer"
                           className="concierge-link"

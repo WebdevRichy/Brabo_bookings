@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
+import { buildAdminGuestWhatsAppUrl } from "../utils/whatsapp";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
   .replace(/\/+$/, "")
@@ -553,6 +554,10 @@ export default function AdminDashboard() {
                       status: b.status,
                       hotelConfirmationCode: b.hotel_confirmation_code || "",
                     };
+                    const guestWhatsAppUrl = buildAdminGuestWhatsAppUrl({
+                      ...b,
+                      hotel_confirmation_code: edit.hotelConfirmationCode,
+                    });
                     return (
                       <tr key={b.id}>
                         <td style={tdStyle}>
@@ -562,10 +567,20 @@ export default function AdminDashboard() {
                           <div>{b.guest_name}</div>
                           <small style={{ color: "#666" }}>{b.guest_email}</small>
                           {b.guest_whatsapp && (
-                            <div>
-                              <small style={{ color: "#666" }}>
-                                WA: {b.guest_whatsapp}
-                              </small>
+                            <div style={{ marginTop: 2 }}>
+                              <a
+                                href={guestWhatsAppUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  fontSize: 12,
+                                  color: "#c85a32",
+                                  fontWeight: 600,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                WA: {b.guest_whatsapp} ↗
+                              </a>
                             </div>
                           )}
                         </td>

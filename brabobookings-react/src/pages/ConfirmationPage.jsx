@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 import { formatPrice } from "../data/staysData";
+import { buildBookingConciergeUrl } from "../utils/whatsapp";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
   .replace(/\/+$/, "")
@@ -201,6 +202,17 @@ export default function ConfirmationPage() {
       activeCurrency
     )}. Claim and pay your spot here: ${inviteUrl}`
   )}`;
+
+  const conciergeUrl = buildBookingConciergeUrl({
+    bookingId: trip.bookingId,
+    stayTitle: trip.stay.title,
+    checkIn: trip.checkIn,
+    checkOut: trip.checkOut,
+    guestsCount: trip.guestsCount,
+    arrivalAddon: trip.arrivalAddon ?? trip.arrivalIncluded,
+    hotelConfirmationCode: trip.hotelConfirmationCode,
+    status: trip.status,
+  });
 
   const handlePaySplitShare = async (e) => {
     e.preventDefault();
@@ -662,6 +674,14 @@ export default function ConfirmationPage() {
                   View Property Details →
                 </Link>
               )}
+              <a
+                href={conciergeUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-ghost"
+              >
+                Message Concierge on WhatsApp ↗
+              </a>
               <button
                 type="button"
                 className="btn-ghost"

@@ -3,6 +3,7 @@ import { useBooking } from "../context/BookingContext";
 import { CATEGORIES, searchStays, formatPrice } from "../data/staysData";
 import StayCard from "../components/StayCard";
 import StayMap from "../components/StayMap";
+import { buildConciergeUrl } from "../utils/whatsapp";
 
 const PAGE_SIZE = 12;
 
@@ -69,9 +70,11 @@ export default function ExplorePage() {
   };
 
   const featuredMapStay = results[0] || stays[0];
-  const conciergeWhatsApp = `https://wa.me/?text=${encodeURIComponent(
-    `Hi Brabo Concierge, can you source a boutique stay in "${searchQuery}" for ${guestsCount} guests?`
-  )}`;
+  const conciergeWhatsApp = buildConciergeUrl(
+    `Hi Brabo Concierge, can you source a boutique stay in "${searchQuery}" for ${guestsCount} ${
+      guestsCount === 1 ? "guest" : "guests"
+    }?`
+  );
 
   return (
     <section className="page-section">
