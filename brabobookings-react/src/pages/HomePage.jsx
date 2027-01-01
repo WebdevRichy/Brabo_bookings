@@ -31,14 +31,18 @@ export default function HomePage() {
   } = useBooking();
   const navigate = useNavigate();
 
-  // Populate destination shelves using live stays from Neon
   // Populate destination shelves dynamically using live stays from Neon
   const liveShelves = useMemo(() => {
     const matchedIds = new Set();
 
     // 1. Preserve curated shelf titles & order for existing cities
     const curatedShelves = LOCATION_SHELVES.map((shelf) => {
-      const cityKey = (shelf.city || shelf.searchQuery || shelf.query || "").toLowerCase();
+      const cityKey = (
+        shelf.city ||
+        shelf.searchQuery ||
+        shelf.query ||
+        ""
+      ).toLowerCase();
       const matchedStays = stays.filter((s) => {
         if (!cityKey) return false;
         const isMatch =
@@ -59,8 +63,9 @@ export default function HomePage() {
       if (!extraByCity.has(key)) {
         extraByCity.set(key, {
           id: `shelf-${key.replace(/[^a-z0-9]+/g, "-")}`,
-          title: `Stay in ${cityName}`,
+          heading: `Stay in ${cityName}`,
           city: cityName,
+          category: s.category || "Coastal",
           query: cityName,
           searchQuery: cityName,
           stays: [],
@@ -71,6 +76,17 @@ export default function HomePage() {
 
     return [...curatedShelves, ...Array.from(extraByCity.values())];
   }, [stays]);
+
+  // Apply category filter across both curated and auto-generated city shelves
+  const visibleShelves = useMemo(() => {
+    if (activeCategory === "All") return liveShelves;
+    return liveShelves
+      .map((shelf) => ({
+        ...shelf,
+        stays: shelf.stays.filter((s) => s.category === activeCategory),
+      }))
+      .filter((shelf) => shelf.stays.length > 0);
+  }, [liveShelves, activeCategory]);
 
   const featuredStay = stays[0];
 
@@ -122,7 +138,9 @@ export default function HomePage() {
                   <span>
                     <strong>Featured:</strong> {featuredStay.title}
                   </span>
-                  <span className="hero-rating">★ {formatRating(featuredStay.rating)} →</span>
+                  <span className="hero-rating">
+                    ★ {formatRating(featuredStay.rating)} →
+                  </span>
                 </div>
               </Link>
             )}
@@ -236,7 +254,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* 10 LOCATION SHELVES (10 COMPACT STAYS EACH) */}
+      {/* DYNAMIC LOCATION SHELVES */}
       <section className="shelves-section" id="stays">
         <div className="container">
           <div className="section-header" style={{ marginBottom: "1.5rem" }}>
@@ -261,34 +279,29 @@ export default function HomePage() {
             </div>
           </div>
 
-          {liveShelves
-            .filter(
-              (shelf) =>
-                activeCategory === "All" || shelf.category === activeCategory
-            )
-            .map((shelf) => (
-              <div key={shelf.id} className="location-shelf">
-                <div className="shelf-header">
-                  <button
-                    type="button"
-                    className="shelf-title-btn"
-                    onClick={() => {
-                      setSearchQuery(shelf.city);
-                      navigate("/explore");
-                    }}
-                  >
-                    <span>{shelf.heading}</span>
-                    <span className="shelf-arrow">→</span>
-                  </button>
-                </div>
-
-                <div className="shelf-track">
-                  {shelf.stays.map((stay) => (
-                    <CompactStayCard key={stay.id} stay={stay} />
-                  ))}
-                </div>
+          {visibleShelves.map((shelf) => (
+            <div key={shelf.id} className="location-shelf">
+              <div className="shelf-header">
+                <button
+                  type="button"
+                  className="shelf-title-btn"
+                  onClick={() => {
+                    setSearchQuery(shelf.city);
+                    navigate("/explore");
+                  }}
+                >
+                  <span>{shelf.heading || shelf.title}</span>
+                  <span className="shelf-arrow">→</span>
+                </button>
               </div>
-            ))}
+
+              <div className="shelf-track">
+                {shelf.stays.map((stay) => (
+                  <CompactStayCard key={stay.id} stay={stay} />
+                ))}
+              </div>
+            </div>
+          ))}
 
           <div className="section-cta-center">
             <Link to="/explore" className="btn-ghost">
