@@ -26,10 +26,28 @@ export const api = {
     return request(`/stays${qs ? `?${qs}` : ""}`);
   },
   getStayBySlug: (slug) => request(`/stays/${slug}`),
+  getBookedDates: (stayId) => request(`/stays/${stayId}/booked-dates`),
+  getUnavailableStayIds: (checkIn, checkOut) => {
+    const qs = new URLSearchParams({ checkIn, checkOut }).toString();
+    return request(`/stays/unavailable?${qs}`);
+  },
   register: (payload) =>
     request("/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   login: (payload) =>
     request("/auth/login", { method: "POST", body: JSON.stringify(payload) }),
+  googleLogin: (credential, mode = "login") =>
+    request("/auth/google", {
+      method: "POST",
+      body: JSON.stringify({ credential, mode }),
+    }),
+  getProfile: () => request("/me"),
+  updateProfile: (payload) =>
+    request("/me", { method: "PATCH", body: JSON.stringify(payload) }),
+  changePassword: (payload) =>
+    request("/me/password", { method: "PATCH", body: JSON.stringify(payload) }),
+  getMyReviews: () => request("/me/reviews"),
+  deleteReview: (stayId, reviewId) =>
+    request(`/stays/${stayId}/reviews/${reviewId}`, { method: "DELETE" }),
   createBooking: (payload) =>
     request("/bookings", { method: "POST", body: JSON.stringify(payload) }),
   getBooking: (id) => request(`/bookings/${id}`),
@@ -38,13 +56,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  googleLogin: (credential, mode = "login") =>
-    request("/auth/google", {
-      method: "POST",
-      body: JSON.stringify({ credential, mode }),
-    }),
-  getBookedDates: (stayId) => request(`/stays/${stayId}/booked-dates`),
   getMyTrips: () => request("/my-trips"),
+  cancelBooking: (bookingId) =>
+    request(`/bookings/${bookingId}/cancel`, { method: "PATCH" }),
   getWishlist: () => request("/wishlists"),
   toggleWishlist: (stayId) =>
     request("/wishlists/toggle", {
@@ -52,7 +66,4 @@ export const api = {
       body: JSON.stringify({ stayId }),
     }),
   clearWishlist: () => request("/wishlists", { method: "DELETE" }),
-  getBookedDates: (stayId) => request(`/stays/${stayId}/booked-dates`),
-  cancelBooking: (bookingId) =>
-    request(`/bookings/${bookingId}/cancel`, { method: "PATCH" }),
 };

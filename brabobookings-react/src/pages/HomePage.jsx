@@ -32,18 +32,44 @@ export default function HomePage() {
   const navigate = useNavigate();
 
   // Populate destination shelves using live stays from Neon
+  // Populate destination shelves dynamically using live stays from Neon
   const liveShelves = useMemo(() => {
-    return LOCATION_SHELVES.map((shelf) => {
-      const shelfStayIds = new Set(shelf.stays.map((s) => s.id));
-      const matchedStays = stays.filter(
-        (s) =>
-          shelfStayIds.has(s.id) ||
-          (shelf.city &&
-            (s.city?.toLowerCase() === shelf.city.toLowerCase() ||
-              s.location?.toLowerCase().includes(shelf.city.toLowerCase())))
-      );
+    const matchedIds = new Set();
+
+    // 1. Preserve curated shelf titles & order for existing cities
+    const curatedShelves = LOCATION_SHELVES.map((shelf) => {
+      const cityKey = (shelf.city || shelf.searchQuery || shelf.query || "").toLowerCase();
+      const matchedStays = stays.filter((s) => {
+        if (!cityKey) return false;
+        const isMatch =
+          s.city?.toLowerCase() === cityKey ||
+          s.location?.toLowerCase().includes(cityKey);
+        if (isMatch) matchedIds.add(s.id);
+        return isMatch;
+      });
       return { ...shelf, stays: matchedStays };
     }).filter((shelf) => shelf.stays.length > 0);
+
+    // 2. Auto-generate shelves for any brand-new cities added via /admin
+    const extraByCity = new Map();
+    stays.forEach((s) => {
+      if (matchedIds.has(s.id)) return;
+      const cityName = (s.city || s.country || "Featured").trim();
+      const key = cityName.toLowerCase();
+      if (!extraByCity.has(key)) {
+        extraByCity.set(key, {
+          id: `shelf-${key.replace(/[^a-z0-9]+/g, "-")}`,
+          title: `Stay in ${cityName}`,
+          city: cityName,
+          query: cityName,
+          searchQuery: cityName,
+          stays: [],
+        });
+      }
+      extraByCity.get(key).stays.push(s);
+    });
+
+    return [...curatedShelves, ...Array.from(extraByCity.values())];
   }, [stays]);
 
   const featuredStay = stays[0];

@@ -1482,6 +1482,30 @@ body {
     padding-bottom: 68px;
   }
 
+  /* Tight mobile page spacing across all routes */
+  .page-section {
+    padding: 0.9rem 0 3.5rem;
+  }
+
+  .stays-section {
+    padding: 0.9rem 0 3rem;
+  }
+
+  .section-header {
+    margin-bottom: 1.15rem;
+    gap: 0.75rem;
+  }
+
+  .detail-topbar,
+  .explore-top-bar {
+    margin-bottom: 0.95rem;
+  }
+
+  .eyebrow {
+    margin-bottom: 0.35rem;
+  }
+
+  /* Clean mobile navbar breathing room (top & bottom owned by .navbar) */
   .navbar {
     padding-top: calc(14px + env(safe-area-inset-top));
     padding-bottom: 12px;
@@ -1555,8 +1579,8 @@ body {
     min-height: 0;
     flex-wrap: wrap;
     row-gap: 10px;
-    padding-top: 12px;
-    padding-bottom: 12px;
+    padding-top: 0;
+    padding-bottom: 0;
   }
 
   .account-chip {
@@ -1573,7 +1597,7 @@ body {
     background: var(--bg-card);
     border: 1px solid rgba(30, 30, 30, 0.12);
     border-radius: var(--radius-pill);
-    padding: 0.7rem 1rem;
+    padding: 0.65rem 1rem;
     font-family: inherit;
     font-size: 0.88rem;
     font-weight: 600;
@@ -1728,21 +1752,17 @@ body {
     border-radius: var(--radius-pill);
   }
 
-  /* Hide the entire inline booking widget on mobile */
-  .booking-widget-wrapper {
-    display: none;
-  }
+  /* Hide desktop hero & inline booking widget on mobile */
   .hero,
   .booking-widget-wrapper {
     display: none;
   }
 }
 
-
 /* ================= SMALL PHONES (<= 520px) ================= */
 @media (max-width: 520px) {
   .container {
-    padding: 0 1rem;
+    padding-inline: 1rem;
   }
 
   .brand-logo {
@@ -1796,12 +1816,6 @@ body {
 /* ================= AIRBNB-STYLE HORIZONTAL SHELVES ================= */
 .shelves-section {
   padding: 2.5rem 0 4rem;
-}
-
-@media (max-width: 768px) {
-  .shelves-section {
-    padding: 0.5rem 0 3rem;
-  }
 }
 
 .location-shelf {
@@ -1957,6 +1971,13 @@ body {
 @media (max-width: 960px) {
   .shelf-track {
     grid-auto-columns: calc(28% - 0.7rem);
+  }
+}
+
+/* Mobile: tighten shelves top padding (must sit after .shelves-section) */
+@media (max-width: 768px) {
+  .shelves-section {
+    padding: 0.85rem 0 3rem;
   }
 }
 

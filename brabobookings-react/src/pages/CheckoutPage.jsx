@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatPrice } from "../data/staysData";
 import { useBooking } from "../context/BookingContext";
+import "../styles/stayBookingExtras.css";
 
 export default function CheckoutPage() {
   const { slug } = useParams();
@@ -22,15 +23,54 @@ export default function CheckoutPage() {
 
   const stay = stays.find((item) => item.slug === slug);
 
+  const touchedRef = useRef({
+    fullName: false,
+    email: false,
+    whatsapp: false,
+    specialRequest: false,
+    includeArrival: false,
+  });
+
   const [fullName, setFullName] = useState(user?.name || "");
   const [email, setEmail] = useState(user?.email || "");
   const [whatsapp, setWhatsapp] = useState(user?.whatsapp || "");
-  const [specialRequest, setSpecialRequest] = useState("");
-  const [includeArrival, setIncludeArrival] = useState(true);
+  const [specialRequest, setSpecialRequest] = useState(
+    user?.preferences?.defaultArrivalNotes || ""
+  );
+  const [includeArrival, setIncludeArrival] = useState(() =>
+    typeof user?.preferences?.defaultAirportPickup === "boolean"
+      ? user.preferences.defaultAirportPickup
+      : true
+  );
   const [bookingError, setBookingError] = useState("");
   const [splitCount, setSplitCount] = useState(1);
   const [paymentRail, setPaymentRail] = useState("stripe");
   const [submitting, setSubmitting] = useState(false);
+
+  // Sync saved profile details & travel preferences once /api/me hydrates
+  useEffect(() => {
+    if (!user) return;
+    const prefs = user.preferences || {};
+
+    if (!touchedRef.current.fullName && user.name) {
+      setFullName(user.name);
+    }
+    if (!touchedRef.current.email && user.email) {
+      setEmail(user.email);
+    }
+    if (!touchedRef.current.whatsapp && user.whatsapp) {
+      setWhatsapp(user.whatsapp);
+    }
+    if (!touchedRef.current.specialRequest && prefs.defaultArrivalNotes) {
+      setSpecialRequest(prefs.defaultArrivalNotes);
+    }
+    if (
+      !touchedRef.current.includeArrival &&
+      typeof prefs.defaultAirportPickup === "boolean"
+    ) {
+      setIncludeArrival(prefs.defaultAirportPickup);
+    }
+  }, [user]);
 
   if (staysLoading && !stay) {
     return (
@@ -121,7 +161,33 @@ export default function CheckoutPage() {
         <div className="checkout-grid">
           <form className="checkout-form-col" onSubmit={handlePlaceBooking}>
             <div className="checkout-card">
-              <h2 className="detail-block-heading">1. Primary Guest Details</h2>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                  marginBottom: "1rem",
+                }}
+              >
+                <h2 className="detail-block-heading" style={{ marginBottom: 0 }}>
+                  1. Primary Guest Details
+                </h2>
+                {user && (
+                  <Link
+                    to="/profile"
+                    style={{
+                      fontSize: "0.78rem",
+                      color: "var(--accent-terracotta)",
+                      fontWeight: 600,
+                      textDecoration: "none",
+                    }}
+                  >
+                    Pre-filled from Profile · Edit →
+                  </Link>
+                )}
+              </div>
 
               <div className="form-two-col">
                 <div className="field-box">
@@ -131,7 +197,10 @@ export default function CheckoutPage() {
                     type="text"
                     required
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
+                    onChange={(e) => {
+                      touchedRef.current.fullName = true;
+                      setFullName(e.target.value);
+                    }}
                     placeholder="e.g. Tunde Bakare"
                   />
                 </div>
@@ -143,7 +212,10 @@ export default function CheckoutPage() {
                     type="email"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      touchedRef.current.email = true;
+                      setEmail(e.target.value);
+                    }}
                     placeholder="you@domain.com"
                   />
                 </div>
@@ -157,7 +229,10 @@ export default function CheckoutPage() {
                     type="tel"
                     required
                     value={whatsapp}
-                    onChange={(e) => setWhatsapp(e.target.value)}
+                    onChange={(e) => {
+                      touchedRef.current.whatsapp = true;
+                      setWhatsapp(e.target.value);
+                    }}
                     placeholder="+234 800 000 0000"
                   />
                 </div>
@@ -168,7 +243,10 @@ export default function CheckoutPage() {
                     id="guest-notes"
                     type="text"
                     value={specialRequest}
-                    onChange={(e) => setSpecialRequest(e.target.value)}
+                    onChange={(e) => {
+                      touchedRef.current.specialRequest = true;
+                      setSpecialRequest(e.target.value);
+                    }}
                     placeholder="Flight number, dietary needs..."
                   />
                 </div>
@@ -190,7 +268,10 @@ export default function CheckoutPage() {
                 <input
                   type="checkbox"
                   checked={includeArrival}
-                  onChange={(e) => setIncludeArrival(e.target.checked)}
+                  onChange={(e) => {
+                    touchedRef.current.includeArrival = true;
+                    setIncludeArrival(e.target.checked);
+                  }}
                 />
               </label>
             </div>
@@ -262,6 +343,16 @@ export default function CheckoutPage() {
                   <span>Visa, Mastercard, Amex, SEPA &amp; Apple Pay</span>
                 </button>
               </div>
+            </div>
+
+            <div className="checkout-policy-strip">
+              <strong>Cancellation &amp; Stay Terms</strong>
+              Free cancellation and 0% rescheduling fees up to 7 days before
+              check-in ({checkIn}). Check-in is after 3:00 PM and check-out is
+              before 11:00 AM.
+              {splitCount > 1
+                ? " Group holds expire automatically after 48 hours if remaining guest shares aren't settled."
+                : ""}
             </div>
 
             {bookingError && (

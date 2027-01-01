@@ -15,6 +15,7 @@ import TripsPage from "./pages/TripsPage";
 import SavedPage from "./pages/SavedPage";
 import HelpPage from "./pages/HelpPage";
 import AuthPage from "./pages/AuthPage";
+import ProfilePage from "./pages/ProfilePage";
 import NotFoundPage from "./pages/NotFoundPage";
 import SplitPayPage from "./pages/SplitPayPage";
 
@@ -28,19 +29,20 @@ function AppShell() {
 
       <main className="app-main">
         <Routes>
-  <Route path="/" element={<HomePage />} />
-  <Route path="/explore" element={<ExplorePage />} />
-  <Route path="/stay/:slug" element={<StayDetailPage />} />
-  <Route path="/checkout/:slug" element={<CheckoutPage />} />
-  <Route path="/confirmation/:bookingId" element={<ConfirmationPage />} />
-  <Route path="/trips" element={<TripsPage />} />
-  <Route path="/saved" element={<SavedPage />} />
-  <Route path="/help" element={<HelpPage />} />
-  <Route path="/auth" element={<AuthPage />} />
-  <Route path="/split/:bookingId" element={<SplitPayPage />} />
-  <Route path="/admin" element={<AdminDashboard />} />
-  <Route path="*" element={<NotFoundPage />} />
-</Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/explore" element={<ExplorePage />} />
+          <Route path="/stay/:slug" element={<StayDetailPage />} />
+          <Route path="/checkout/:slug" element={<CheckoutPage />} />
+          <Route path="/confirmation/:bookingId" element={<ConfirmationPage />} />
+          <Route path="/trips" element={<TripsPage />} />
+          <Route path="/saved" element={<SavedPage />} />
+          <Route path="/help" element={<HelpPage />} />
+          <Route path="/auth" element={<AuthPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
+          <Route path="/split/:bookingId" element={<SplitPayPage />} />
+          <Route path="/admin" element={<AdminDashboard />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
       </main>
 
       <Footer />

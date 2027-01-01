@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 import { buildAdminGuestWhatsAppUrl } from "../utils/whatsapp";
@@ -6,6 +6,28 @@ import { buildAdminGuestWhatsAppUrl } from "../utils/whatsapp";
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
   .replace(/\/+$/, "")
   .replace(/\/api$/, "");
+
+const CLOUDINARY_CLOUD_NAME = (
+  import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || ""
+).trim();
+const CLOUDINARY_UPLOAD_PRESET = (
+  import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || ""
+).trim();
+const CLOUDINARY_READY = Boolean(
+  CLOUDINARY_CLOUD_NAME && CLOUDINARY_UPLOAD_PRESET
+);
+
+const MAX_STAY_PHOTOS = 8;
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB per photo
+
+const BOOKING_STATUS_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "confirmed", label: "Confirmed" },
+  { id: "group_hold", label: "Group Hold" },
+  { id: "pending", label: "Pending" },
+  { id: "cancelled", label: "Cancelled" },
+  { id: "expired", label: "Expired" },
+];
 
 const EMPTY_STAY = {
   title: "",
@@ -19,9 +41,7 @@ const EMPTY_STAY = {
   maxGuests: 4,
   bedrooms: 2,
   badge: "New",
-  image: "",
-  gallery2: "",
-  gallery3: "",
+  photos: [],
   specs: "",
   description: "",
   vibeNote: "",
@@ -32,6 +52,30 @@ const EMPTY_STAY = {
   lat: "",
   lng: "",
 };
+
+async function uploadToCloudinary(file) {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("upload_preset", CLOUDINARY_UPLOAD_PRESET);
+  formData.append("folder", "brabobookings/stays");
+
+  const res = await fetch(
+    `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.secure_url) {
+    throw new Error(data?.error?.message || "Photo upload failed.");
+  }
+
+  return data.secure_url.includes("/upload/")
+    ? data.secure_url.replace("/upload/", "/upload/f_auto,q_auto/")
+    : data.secure_url;
+}
 
 export default function AdminDashboard() {
   const { user, setToastMessage, refreshStays } = useBooking();
@@ -51,14 +95,25 @@ export default function AdminDashboard() {
   const [stays, setStays] = useState([]);
   const [users, setUsers] = useState([]);
 
+  // Bookings search & status filter state
+  const [bookingSearch, setBookingSearch] = useState("");
+  const [bookingStatusFilter, setBookingStatusFilter] = useState("all");
+
   // Booking inline edits: { [bookingId]: { status, hotelConfirmationCode } }
   const [bookingEdits, setBookingEdits] = useState({});
 
-  // Stay modal state
+  // Stay modal & Cloudinary photo uploader state
   const [showStayModal, setShowStayModal] = useState(false);
   const [editingStayId, setEditingStayId] = useState(null);
   const [stayForm, setStayForm] = useState(EMPTY_STAY);
   const [saving, setSaving] = useState(false);
+
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState("");
+  const [uploadError, setUploadError] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const [manualPhotoUrl, setManualPhotoUrl] = useState("");
+  const fileInputRef = useRef(null);
 
   const adminFetch = async (path, options = {}) => {
     const token = localStorage.getItem("brabo_token");
@@ -116,54 +171,102 @@ export default function AdminDashboard() {
   const archivedStays = stays.filter((s) => s.isActive === false);
   const visibleStays = stayFilter === "archived" ? archivedStays : activeStays;
 
+  // Live status counts & filtered bookings list
+  const bookingStatusCounts = useMemo(() => {
+    const counts = {
+      all: bookings.length,
+      confirmed: 0,
+      group_hold: 0,
+      pending: 0,
+      cancelled: 0,
+      expired: 0,
+    };
+    bookings.forEach((b) => {
+      const key = String(b.status || "").toLowerCase();
+      if (counts[key] !== undefined) counts[key] += 1;
+    });
+    return counts;
+  }, [bookings]);
+
+  const filteredBookings = useMemo(() => {
+    const q = bookingSearch.trim().toLowerCase();
+    return bookings.filter((b) => {
+      const statusMatch =
+        bookingStatusFilter === "all" ||
+        String(b.status || "").toLowerCase() === bookingStatusFilter;
+
+      if (!statusMatch) return false;
+      if (!q) return true;
+
+      const haystack = [
+        b.id,
+        b.guest_name,
+        b.guest_email,
+        b.guest_whatsapp,
+        b.stay_title,
+        b.stay_location,
+        b.hotel_confirmation_code,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      return haystack.includes(q);
+    });
+  }, [bookings, bookingSearch, bookingStatusFilter]);
+
   // Guard: Non-admins see an Access Denied screen
   if (!user || user.role !== "admin") {
     return (
-      <div
-        style={{
-          maxWidth: 520,
-          margin: "120px auto",
-          padding: "32px",
-          textAlign: "center",
-          background: "#fff",
-          border: "1px solid #e6e1d8",
-          borderRadius: 16,
-        }}
-      >
-        <h2 style={{ marginBottom: 10 }}>Admin Access Required</h2>
-        <p style={{ color: "#666", marginBottom: 24 }}>
-          You must be signed in with an administrator account to view this
-          dashboard.
-        </p>
-        <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
-          <Link
-            to="/auth"
+      <section className="page-section">
+        <div className="container">
+          <div
             style={{
-              padding: "10px 20px",
-              background: "#1e1e1e",
-              color: "#fff",
-              borderRadius: 999,
-              textDecoration: "none",
-              fontSize: 14,
+              maxWidth: 520,
+              margin: "32px auto",
+              padding: "32px",
+              textAlign: "center",
+              background: "#fff",
+              border: "1px solid #e6e1d8",
+              borderRadius: 16,
             }}
           >
-            Sign In
-          </Link>
-          <Link
-            to="/"
-            style={{
-              padding: "10px 20px",
-              border: "1px solid #d5cfc4",
-              color: "#1e1e1e",
-              borderRadius: 999,
-              textDecoration: "none",
-              fontSize: 14,
-            }}
-          >
-            Back Home
-          </Link>
+            <h2 style={{ marginBottom: 10 }}>Admin Access Required</h2>
+            <p style={{ color: "#666", marginBottom: 24 }}>
+              You must be signed in with an administrator account to view this
+              dashboard.
+            </p>
+            <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+              <Link
+                to="/auth"
+                style={{
+                  padding: "10px 20px",
+                  background: "#1e1e1e",
+                  color: "#fff",
+                  borderRadius: 999,
+                  textDecoration: "none",
+                  fontSize: 14,
+                }}
+              >
+                Sign In
+              </Link>
+              <Link
+                to="/"
+                style={{
+                  padding: "10px 20px",
+                  border: "1px solid #d5cfc4",
+                  color: "#1e1e1e",
+                  borderRadius: 999,
+                  textDecoration: "none",
+                  fontSize: 14,
+                }}
+              >
+                Back Home
+              </Link>
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
     );
   }
 
@@ -187,19 +290,153 @@ export default function AdminDashboard() {
     }
   };
 
+  // ==================== PHOTO UPLOAD & GALLERY HANDLERS ====================
+  const handlePhotoFiles = async (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    setUploadError("");
+
+    if (!CLOUDINARY_READY) {
+      setUploadError(
+        "Cloudinary is not configured yet. Add VITE_CLOUDINARY_CLOUD_NAME and VITE_CLOUDINARY_UPLOAD_PRESET to .env, or paste an image URL below."
+      );
+      return;
+    }
+
+    const remainingSlots = MAX_STAY_PHOTOS - stayForm.photos.length;
+    if (remainingSlots <= 0) {
+      setUploadError(`Maximum of ${MAX_STAY_PHOTOS} photos reached.`);
+      return;
+    }
+
+    const validFiles = [];
+    for (const file of incoming) {
+      if (!file.type.startsWith("image/")) {
+        setUploadError(`Skipped "${file.name}" — only image files are allowed.`);
+        continue;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        setUploadError(`Skipped "${file.name}" — max size is 8 MB per photo.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    const queue = validFiles.slice(0, remainingSlots);
+    if (queue.length === 0) return;
+
+    setUploadingPhotos(true);
+    const uploadedUrls = [];
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        setUploadProgressText(
+          `Uploading photo ${i + 1} of ${queue.length}...`
+        );
+        const url = await uploadToCloudinary(queue[i]);
+        uploadedUrls.push(url);
+      }
+
+      if (uploadedUrls.length > 0) {
+        setStayForm((prev) => ({
+          ...prev,
+          photos: Array.from(new Set([...prev.photos, ...uploadedUrls])).slice(
+            0,
+            MAX_STAY_PHOTOS
+          ),
+        }));
+        setToastMessage(
+          `Uploaded ${uploadedUrls.length} ${
+            uploadedUrls.length === 1 ? "photo" : "photos"
+          }`
+        );
+      }
+    } catch (err) {
+      setUploadError(err.message || "Failed to upload one or more photos.");
+    } finally {
+      setUploadingPhotos(false);
+      setUploadProgressText("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleDropPhotos = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (e.dataTransfer?.files?.length) {
+      handlePhotoFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleAddManualUrl = () => {
+    const cleaned = manualPhotoUrl.trim();
+    if (!cleaned) return;
+    setUploadError("");
+
+    if (!/^https?:\/\//i.test(cleaned)) {
+      setUploadError("Image URL must start with http:// or https://");
+      return;
+    }
+    if (stayForm.photos.length >= MAX_STAY_PHOTOS) {
+      setUploadError(`Maximum of ${MAX_STAY_PHOTOS} photos reached.`);
+      return;
+    }
+
+    setStayForm((prev) => ({
+      ...prev,
+      photos: Array.from(new Set([...prev.photos, cleaned])),
+    }));
+    setManualPhotoUrl("");
+  };
+
+  const handleSetCoverPhoto = (index) => {
+    setStayForm((prev) => {
+      const next = [...prev.photos];
+      const [chosen] = next.splice(index, 1);
+      return { ...prev, photos: [chosen, ...next] };
+    });
+  };
+
+  const handleMovePhoto = (index, direction) => {
+    setStayForm((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.photos.length) return prev;
+      const next = [...prev.photos];
+      [next[index], next[target]] = [next[target], next[index]];
+      return { ...prev, photos: next };
+    });
+  };
+
+  const handleRemovePhoto = (index) => {
+    setStayForm((prev) => ({
+      ...prev,
+      photos: prev.photos.filter((_, i) => i !== index),
+    }));
+  };
+
   // ==================== STAY HANDLERS ====================
   const openCreateStay = () => {
     setEditingStayId(null);
     setStayForm(EMPTY_STAY);
+    setUploadError("");
+    setManualPhotoUrl("");
     setShowStayModal(true);
   };
 
   const openEditStay = (stay) => {
-    const extraPhotos = (stay.gallery || []).filter(
-      (url) => url && url !== stay.image
+    const mergedPhotos = Array.from(
+      new Set(
+        [stay.image, ...(Array.isArray(stay.gallery) ? stay.gallery : [])]
+          .map((u) => String(u || "").trim())
+          .filter(Boolean)
+      )
     );
 
     setEditingStayId(stay.id);
+    setUploadError("");
+    setManualPhotoUrl("");
     setStayForm({
       title: stay.title || "",
       location: stay.location || "",
@@ -212,9 +449,7 @@ export default function AdminDashboard() {
       maxGuests: stay.maxGuests || 2,
       bedrooms: stay.bedrooms || 1,
       badge: stay.badge || "",
-      image: stay.image || "",
-      gallery2: extraPhotos[0] || "",
-      gallery3: extraPhotos[1] || "",
+      photos: mergedPhotos,
       specs: stay.specs || "",
       description: stay.description || "",
       vibeNote: stay.vibeNote || "",
@@ -252,16 +487,16 @@ export default function AdminDashboard() {
 
   const handleSaveStay = async (e) => {
     e.preventDefault();
+    if (uploadingPhotos) return;
+
     setSaving(true);
     try {
-      const coverUrl = (stayForm.image || "").trim();
-      const extraUrls = [stayForm.gallery2, stayForm.gallery3]
-        .map((url) => (url || "").trim())
-        .filter(Boolean);
-
-      // Keep cover photo first and remove empty/duplicate URLs
-      const gallery = Array.from(
-        new Set([coverUrl, ...extraUrls].filter(Boolean))
+      const cleanedPhotos = Array.from(
+        new Set(
+          (stayForm.photos || [])
+            .map((url) => String(url || "").trim())
+            .filter(Boolean)
+        )
       );
 
       const amenities = (stayForm.amenitiesText || "")
@@ -272,11 +507,11 @@ export default function AdminDashboard() {
       const parsedLat = Number(stayForm.lat);
       const parsedLng = Number(stayForm.lng);
 
-      const { gallery2, gallery3, amenitiesText, ...restForm } = stayForm;
+      const { photos, amenitiesText, ...restForm } = stayForm;
       const payload = {
         ...restForm,
-        image: coverUrl,
-        gallery,
+        image: cleanedPhotos[0] || "",
+        gallery: cleanedPhotos,
         amenities,
         lat: Number.isFinite(parsedLat) ? parsedLat : 0,
         lng: Number.isFinite(parsedLng) ? parsedLng : 0,
@@ -349,122 +584,580 @@ export default function AdminDashboard() {
   };
 
   return (
-    <div style={{ maxWidth: 1180, margin: "0 auto", padding: "100px 20px 80px" }}>
-      {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 16,
-          marginBottom: 28,
-        }}
-      >
-        <div>
-          <p
-            style={{
-              fontSize: 12,
-              letterSpacing: "0.14em",
-              textTransform: "uppercase",
-              color: "#c85a32",
-              margin: 0,
-            }}
-          >
-            Brabo Executive Console
-          </p>
-          <h1 style={{ fontSize: 30, margin: "4px 0 0" }}>Admin Dashboard</h1>
+    <section className="page-section">
+      <div className="container">
+        {/* Header */}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 16,
+            marginBottom: 24,
+          }}
+        >
+          <div>
+            <p
+              style={{
+                fontSize: 12,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: "#c85a32",
+                margin: 0,
+              }}
+            >
+              Brabo Executive Console
+            </p>
+            <h1 style={{ fontSize: 30, margin: "4px 0 0" }}>Admin Dashboard</h1>
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <button type="button" onClick={loadAllData} style={btnSecondary}>
+              Refresh
+            </button>
+            <button type="button" onClick={openCreateStay} style={btnPrimary}>
+              + Add Stay
+            </button>
+          </div>
         </div>
-        <div style={{ display: "flex", gap: 10 }}>
-          <button onClick={loadAllData} style={btnSecondary}>
-            Refresh
-          </button>
-          <button onClick={openCreateStay} style={btnPrimary}>
-            + Add Stay
-          </button>
+
+        {/* Tabs */}
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            borderBottom: "1px solid #e6e1d8",
+            marginBottom: 24,
+            overflowX: "auto",
+          }}
+        >
+          {[
+            { id: "overview", label: "Overview" },
+            { id: "bookings", label: `Bookings (${bookings.length})` },
+            { id: "stays", label: `Stays (${activeStays.length})` },
+            { id: "users", label: `Users (${users.length})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              style={{
+                padding: "12px 18px",
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                fontSize: 14,
+                fontWeight: activeTab === tab.id ? 600 : 400,
+                color: activeTab === tab.id ? "#c85a32" : "#555",
+                borderBottom:
+                  activeTab === tab.id
+                    ? "2px solid #c85a32"
+                    : "2px solid transparent",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
-      </div>
 
-      {/* Tabs */}
-      <div
-        style={{
-          display: "flex",
-          gap: 8,
-          borderBottom: "1px solid #e6e1d8",
-          marginBottom: 28,
-          overflowX: "auto",
-        }}
-      >
-        {[
-          { id: "overview", label: "Overview" },
-          { id: "bookings", label: `Bookings (${bookings.length})` },
-          { id: "stays", label: `Stays (${activeStays.length})` },
-          { id: "users", label: `Users (${users.length})` },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            style={{
-              padding: "12px 18px",
-              border: "none",
-              background: "transparent",
-              cursor: "pointer",
-              fontSize: 14,
-              fontWeight: activeTab === tab.id ? 600 : 400,
-              color: activeTab === tab.id ? "#c85a32" : "#555",
-              borderBottom:
-                activeTab === tab.id
-                  ? "2px solid #c85a32"
-                  : "2px solid transparent",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+        {loading ? (
+          <p style={{ color: "#666" }}>Loading dashboard data...</p>
+        ) : (
+          <>
+            {/* ==================== TAB 1: OVERVIEW ==================== */}
+            {activeTab === "overview" && (
+              <div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                    gap: 16,
+                    marginBottom: 32,
+                  }}
+                >
+                  <div style={statCard}>
+                    <span style={statLabel}>Gross Booking Revenue</span>
+                    <strong style={statValue}>
+                      ${stats.totalRevenueUSD.toLocaleString()}
+                    </strong>
+                  </div>
+                  <div style={statCard}>
+                    <span style={statLabel}>Total Reservations</span>
+                    <strong style={statValue}>{stats.totalBookings}</strong>
+                  </div>
+                  <div style={statCard}>
+                    <span style={statLabel}>Active Stays</span>
+                    <strong style={statValue}>{stats.totalStays}</strong>
+                    {stats.archivedStays > 0 && (
+                      <small style={{ color: "#777", fontSize: 12 }}>
+                        {stats.archivedStays} archived
+                      </small>
+                    )}
+                  </div>
+                  <div style={statCard}>
+                    <span style={statLabel}>Registered Accounts</span>
+                    <strong style={statValue}>{stats.totalUsers}</strong>
+                  </div>
+                </div>
 
-      {loading ? (
-        <p style={{ color: "#666" }}>Loading dashboard data...</p>
-      ) : (
-        <>
-          {/* ==================== TAB 1: OVERVIEW ==================== */}
-          {activeTab === "overview" && (
-            <div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                  gap: 16,
-                  marginBottom: 32,
-                }}
-              >
-                <div style={statCard}>
-                  <span style={statLabel}>Gross Booking Revenue</span>
-                  <strong style={statValue}>
-                    ${stats.totalRevenueUSD.toLocaleString()}
-                  </strong>
-                </div>
-                <div style={statCard}>
-                  <span style={statLabel}>Total Reservations</span>
-                  <strong style={statValue}>{stats.totalBookings}</strong>
-                </div>
-                <div style={statCard}>
-                  <span style={statLabel}>Active Stays</span>
-                  <strong style={statValue}>{stats.totalStays}</strong>
-                  {stats.archivedStays > 0 && (
-                    <small style={{ color: "#777", fontSize: 12 }}>
-                      {stats.archivedStays} archived
-                    </small>
-                  )}
-                </div>
-                <div style={statCard}>
-                  <span style={statLabel}>Registered Accounts</span>
-                  <strong style={statValue}>{stats.totalUsers}</strong>
+                <h3 style={{ marginBottom: 14 }}>Recent Reservations</h3>
+                <div
+                  style={{
+                    overflowX: "auto",
+                    background: "#fff",
+                    border: "1px solid #e6e1d8",
+                    borderRadius: 14,
+                  }}
+                >
+                  <table style={tableStyle}>
+                    <thead>
+                      <tr>
+                        <th style={thStyle}>Ref</th>
+                        <th style={thStyle}>Guest</th>
+                        <th style={thStyle}>Property</th>
+                        <th style={thStyle}>Dates</th>
+                        <th style={thStyle}>Total</th>
+                        <th style={thStyle}>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bookings.slice(0, 6).map((b) => (
+                        <tr key={b.id}>
+                          <td style={tdStyle}>
+                            <strong>{b.id}</strong>
+                          </td>
+                          <td style={tdStyle}>{b.guest_name}</td>
+                          <td style={tdStyle}>
+                            {b.stay_title || `Stay #${b.stay_id}`}
+                          </td>
+                          <td style={tdStyle}>
+                            {String(b.check_in).slice(0, 10)} →{" "}
+                            {String(b.check_out).slice(0, 10)}
+                          </td>
+                          <td style={tdStyle}>
+                            ${Number(b.total_usd).toLocaleString()}
+                          </td>
+                          <td style={tdStyle}>
+                            <span style={badgeStyle}>{b.status}</span>
+                          </td>
+                        </tr>
+                      ))}
+                      {bookings.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            style={{
+                              ...tdStyle,
+                              textAlign: "center",
+                              color: "#777",
+                            }}
+                          >
+                            No bookings yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
+            )}
 
-              <h3 style={{ marginBottom: 14 }}>Recent Reservations</h3>
+            {/* ==================== TAB 2: BOOKINGS ==================== */}
+            {activeTab === "bookings" && (
+              <div>
+                {/* Search & Status Filter Toolbar */}
+                <div style={bookingsToolbar}>
+                  <div style={bookingsSearchWrap}>
+                    <input
+                      type="text"
+                      value={bookingSearch}
+                      onChange={(e) => setBookingSearch(e.target.value)}
+                      placeholder="Search by ref (BRB-...), guest name, email, or property..."
+                      style={bookingsSearchInput}
+                    />
+                    {bookingSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setBookingSearch("")}
+                        style={bookingsClearBtn}
+                        aria-label="Clear search"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {BOOKING_STATUS_FILTERS.map((f) => {
+                        const active = bookingStatusFilter === f.id;
+                        const count = bookingStatusCounts[f.id] ?? 0;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setBookingStatusFilter(f.id)}
+                            style={
+                              active ? filterPillActive : filterPillInactive
+                            }
+                          >
+                            {f.label} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span style={{ fontSize: 12, color: "#777" }}>
+                      Showing {filteredBookings.length} of {bookings.length}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    overflowX: "auto",
+                    background: "#fff",
+                    border: "1px solid #e6e1d8",
+                    borderRadius: 14,
+                  }}
+                >
+                  <table style={tableStyle}>
+                    <thead>
+                      <tr>
+                        <th style={thStyle}>Booking Ref</th>
+                        <th style={thStyle}>Guest &amp; Contact</th>
+                        <th style={thStyle}>Property &amp; Dates</th>
+                        <th style={thStyle}>Total</th>
+                        <th style={thStyle}>Status</th>
+                        <th style={thStyle}>Hotel Conf. Code</th>
+                        <th style={thStyle}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredBookings.map((b) => {
+                        const edit = bookingEdits[b.id] || {
+                          status: b.status,
+                          hotelConfirmationCode:
+                            b.hotel_confirmation_code || "",
+                        };
+                        const guestWhatsAppUrl = buildAdminGuestWhatsAppUrl({
+                          ...b,
+                          hotel_confirmation_code: edit.hotelConfirmationCode,
+                        });
+                        return (
+                          <tr key={b.id}>
+                            <td style={tdStyle}>
+                              <strong>{b.id}</strong>
+                            </td>
+                            <td style={tdStyle}>
+                              <div>{b.guest_name}</div>
+                              <small style={{ color: "#666" }}>
+                                {b.guest_email}
+                              </small>
+                              {b.guest_whatsapp && (
+                                <div style={{ marginTop: 2 }}>
+                                  <a
+                                    href={guestWhatsAppUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    style={{
+                                      fontSize: 12,
+                                      color: "#c85a32",
+                                      fontWeight: 600,
+                                      textDecoration: "none",
+                                    }}
+                                  >
+                                    WA: {b.guest_whatsapp} ↗
+                                  </a>
+                                </div>
+                              )}
+                            </td>
+                            <td style={tdStyle}>
+                              <div>{b.stay_title || `Stay #${b.stay_id}`}</div>
+                              <small style={{ color: "#666" }}>
+                                {String(b.check_in).slice(0, 10)} →{" "}
+                                {String(b.check_out).slice(0, 10)} ({b.nights}n)
+                              </small>
+                            </td>
+                            <td style={tdStyle}>
+                              ${Number(b.total_usd).toLocaleString()}
+                            </td>
+                            <td style={tdStyle}>
+                              <select
+                                value={edit.status}
+                                onChange={(e) =>
+                                  setBookingEdits((prev) => ({
+                                    ...prev,
+                                    [b.id]: { ...edit, status: e.target.value },
+                                  }))
+                                }
+                                style={inputStyle}
+                              >
+                                <option value="Pending">Pending</option>
+                                <option value="confirmed">confirmed</option>
+                                <option value="group_hold">group_hold</option>
+                                <option value="cancelled">cancelled</option>
+                                <option value="expired">expired</option>
+                              </select>
+                            </td>
+                            <td style={tdStyle}>
+                              <input
+                                type="text"
+                                placeholder="e.g. HTL-8921"
+                                value={edit.hotelConfirmationCode}
+                                onChange={(e) =>
+                                  setBookingEdits((prev) => ({
+                                    ...prev,
+                                    [b.id]: {
+                                      ...edit,
+                                      hotelConfirmationCode: e.target.value,
+                                    },
+                                  }))
+                                }
+                                style={{ ...inputStyle, width: 130 }}
+                              />
+                            </td>
+                            <td style={tdStyle}>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveBooking(b.id)}
+                                style={btnSmall}
+                              >
+                                Save
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredBookings.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            style={{
+                              ...tdStyle,
+                              textAlign: "center",
+                              color: "#777",
+                              padding: "32px 16px",
+                            }}
+                          >
+                            <div>No bookings match your current filter.</div>
+                            {(bookingSearch ||
+                              bookingStatusFilter !== "all") && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBookingSearch("");
+                                  setBookingStatusFilter("all");
+                                }}
+                                style={{
+                                  ...btnSecondary,
+                                  marginTop: 12,
+                                  padding: "6px 14px",
+                                  fontSize: 12,
+                                }}
+                              >
+                                Clear Search &amp; Filters
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 3: STAYS ==================== */}
+            {activeTab === "stays" && (
+              <div>
+                {/* Active / Archived Sub-Filter */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    marginBottom: 18,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setStayFilter("active")}
+                    style={
+                      stayFilter === "active"
+                        ? filterPillActive
+                        : filterPillInactive
+                    }
+                  >
+                    Active ({activeStays.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStayFilter("archived")}
+                    style={
+                      stayFilter === "archived"
+                        ? filterPillActive
+                        : filterPillInactive
+                    }
+                  >
+                    Archived ({archivedStays.length})
+                  </button>
+                </div>
+
+                {visibleStays.length === 0 ? (
+                  <div
+                    style={{
+                      background: "#fff",
+                      border: "1px solid #e6e1d8",
+                      borderRadius: 14,
+                      padding: "40px 24px",
+                      textAlign: "center",
+                      color: "#777",
+                    }}
+                  >
+                    {stayFilter === "archived"
+                      ? "No archived stays. Archived properties appear here and can be restored anytime."
+                      : "No active stays yet."}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns:
+                        "repeat(auto-fill, minmax(290px, 1fr))",
+                      gap: 18,
+                    }}
+                  >
+                    {visibleStays.map((stay) => {
+                      const isArchived = stay.isActive === false;
+                      const photoCount = Array.isArray(stay.gallery)
+                        ? stay.gallery.length
+                        : stay.image
+                        ? 1
+                        : 0;
+                      return (
+                        <div
+                          key={stay.id}
+                          style={{
+                            background: "#fff",
+                            border: "1px solid #e6e1d8",
+                            borderRadius: 14,
+                            overflow: "hidden",
+                            display: "flex",
+                            flexDirection: "column",
+                            opacity: isArchived ? 0.85 : 1,
+                          }}
+                        >
+                          <div style={{ position: "relative" }}>
+                            <img
+                              src={stay.image}
+                              alt={stay.title}
+                              style={{
+                                width: "100%",
+                                height: 165,
+                                objectFit: "cover",
+                                background: "#f2eee8",
+                                filter: isArchived ? "grayscale(35%)" : "none",
+                              }}
+                            />
+                            {isArchived ? (
+                              <span style={cardOverlayBadgeMuted}>Archived</span>
+                            ) : stay.badge ? (
+                              <span
+                                style={
+                                  stay.badge.toLowerCase() === "new"
+                                    ? cardOverlayBadgeAccent
+                                    : cardOverlayBadgeLight
+                                }
+                              >
+                                {stay.badge}
+                              </span>
+                            ) : null}
+                            {photoCount > 0 && (
+                              <span style={cardPhotoCountBadge}>
+                                {photoCount}{" "}
+                                {photoCount === 1 ? "photo" : "photos"}
+                              </span>
+                            )}
+                          </div>
+
+                          <div
+                            style={{
+                              padding: 16,
+                              flex: 1,
+                              display: "flex",
+                              flexDirection: "column",
+                              justifyContent: "space-between",
+                              gap: 12,
+                            }}
+                          >
+                            <div>
+                              <small
+                                style={{ color: "#c85a32", fontWeight: 600 }}
+                              >
+                                {stay.category} · {stay.location}
+                              </small>
+                              <h4 style={{ margin: "4px 0 6px" }}>
+                                {stay.title}
+                              </h4>
+                              <div style={{ fontSize: 14, color: "#444" }}>
+                                <strong>${stay.priceUSD}/night</strong> ·{" "}
+                                {stay.maxGuests} guests · {stay.bedrooms} bd
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button
+                                type="button"
+                                onClick={() => openEditStay(stay)}
+                                style={{
+                                  ...btnSecondary,
+                                  flex: 1,
+                                  padding: "8px 12px",
+                                }}
+                              >
+                                Edit
+                              </button>
+                              {isArchived ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRestoreStay(stay)}
+                                  style={{
+                                    ...btnRestore,
+                                    padding: "8px 14px",
+                                  }}
+                                >
+                                  Restore
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleArchiveStay(stay)}
+                                  style={{ ...btnDanger, padding: "8px 12px" }}
+                                >
+                                  Archive
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ==================== TAB 4: USERS ==================== */}
+            {activeTab === "users" && (
               <div
                 style={{
                   overflowX: "auto",
@@ -476,390 +1169,59 @@ export default function AdminDashboard() {
                 <table style={tableStyle}>
                   <thead>
                     <tr>
-                      <th style={thStyle}>Ref</th>
-                      <th style={thStyle}>Guest</th>
-                      <th style={thStyle}>Property</th>
-                      <th style={thStyle}>Dates</th>
-                      <th style={thStyle}>Total</th>
-                      <th style={thStyle}>Status</th>
+                      <th style={thStyle}>ID</th>
+                      <th style={thStyle}>Name</th>
+                      <th style={thStyle}>Email</th>
+                      <th style={thStyle}>Role</th>
+                      <th style={thStyle}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {bookings.slice(0, 6).map((b) => (
-                      <tr key={b.id}>
+                    {users.map((u) => (
+                      <tr key={u.id}>
+                        <td style={tdStyle}>#{u.id}</td>
                         <td style={tdStyle}>
-                          <strong>{b.id}</strong>
+                          <strong>{u.name}</strong>
                         </td>
-                        <td style={tdStyle}>{b.guest_name}</td>
+                        <td style={tdStyle}>{u.email}</td>
                         <td style={tdStyle}>
-                          {b.stay_title || `Stay #${b.stay_id}`}
+                          <span
+                            style={{
+                              ...badgeStyle,
+                              background:
+                                u.role === "admin" ? "#fce8e1" : "#f1efe9",
+                              color: u.role === "admin" ? "#c85a32" : "#555",
+                            }}
+                          >
+                            {u.role}
+                          </span>
                         </td>
                         <td style={tdStyle}>
-                          {String(b.check_in).slice(0, 10)} →{" "}
-                          {String(b.check_out).slice(0, 10)}
-                        </td>
-                        <td style={tdStyle}>
-                          ${Number(b.total_usd).toLocaleString()}
-                        </td>
-                        <td style={tdStyle}>
-                          <span style={badgeStyle}>{b.status}</span>
+                          {u.id === user.id ? (
+                            <small style={{ color: "#888" }}>
+                              Current account
+                            </small>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRole(u)}
+                              style={btnSmall}
+                            >
+                              {u.role === "admin"
+                                ? "Remove Admin"
+                                : "Make Admin"}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
-                    {bookings.length === 0 && (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          style={{
-                            ...tdStyle,
-                            textAlign: "center",
-                            color: "#777",
-                          }}
-                        >
-                          No bookings yet.
-                        </td>
-                      </tr>
-                    )}
                   </tbody>
                 </table>
               </div>
-            </div>
-          )}
-
-          {/* ==================== TAB 2: BOOKINGS ==================== */}
-          {activeTab === "bookings" && (
-            <div
-              style={{
-                overflowX: "auto",
-                background: "#fff",
-                border: "1px solid #e6e1d8",
-                borderRadius: 14,
-              }}
-            >
-              <table style={tableStyle}>
-                <thead>
-                  <tr>
-                    <th style={thStyle}>Booking Ref</th>
-                    <th style={thStyle}>Guest &amp; Contact</th>
-                    <th style={thStyle}>Property &amp; Dates</th>
-                    <th style={thStyle}>Total</th>
-                    <th style={thStyle}>Status</th>
-                    <th style={thStyle}>Hotel Conf. Code</th>
-                    <th style={thStyle}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {bookings.map((b) => {
-                    const edit = bookingEdits[b.id] || {
-                      status: b.status,
-                      hotelConfirmationCode: b.hotel_confirmation_code || "",
-                    };
-                    const guestWhatsAppUrl = buildAdminGuestWhatsAppUrl({
-                      ...b,
-                      hotel_confirmation_code: edit.hotelConfirmationCode,
-                    });
-                    return (
-                      <tr key={b.id}>
-                        <td style={tdStyle}>
-                          <strong>{b.id}</strong>
-                        </td>
-                        <td style={tdStyle}>
-                          <div>{b.guest_name}</div>
-                          <small style={{ color: "#666" }}>{b.guest_email}</small>
-                          {b.guest_whatsapp && (
-                            <div style={{ marginTop: 2 }}>
-                              <a
-                                href={guestWhatsAppUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{
-                                  fontSize: 12,
-                                  color: "#c85a32",
-                                  fontWeight: 600,
-                                  textDecoration: "none",
-                                }}
-                              >
-                                WA: {b.guest_whatsapp} ↗
-                              </a>
-                            </div>
-                          )}
-                        </td>
-                        <td style={tdStyle}>
-                          <div>{b.stay_title || `Stay #${b.stay_id}`}</div>
-                          <small style={{ color: "#666" }}>
-                            {String(b.check_in).slice(0, 10)} →{" "}
-                            {String(b.check_out).slice(0, 10)} ({b.nights}n)
-                          </small>
-                        </td>
-                        <td style={tdStyle}>
-                          ${Number(b.total_usd).toLocaleString()}
-                        </td>
-                        <td style={tdStyle}>
-                          <select
-                            value={edit.status}
-                            onChange={(e) =>
-                              setBookingEdits((prev) => ({
-                                ...prev,
-                                [b.id]: { ...edit, status: e.target.value },
-                              }))
-                            }
-                            style={inputStyle}
-                          >
-                            <option value="Pending">Pending</option>
-                            <option value="confirmed">confirmed</option>
-                            <option value="group_hold">group_hold</option>
-                            <option value="cancelled">cancelled</option>
-                            <option value="expired">expired</option>
-                          </select>
-                        </td>
-                        <td style={tdStyle}>
-                          <input
-                            type="text"
-                            placeholder="e.g. HTL-8921"
-                            value={edit.hotelConfirmationCode}
-                            onChange={(e) =>
-                              setBookingEdits((prev) => ({
-                                ...prev,
-                                [b.id]: {
-                                  ...edit,
-                                  hotelConfirmationCode: e.target.value,
-                                },
-                              }))
-                            }
-                            style={{ ...inputStyle, width: 130 }}
-                          />
-                        </td>
-                        <td style={tdStyle}>
-                          <button
-                            onClick={() => handleSaveBooking(b.id)}
-                            style={btnSmall}
-                          >
-                            Save
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {/* ==================== TAB 3: STAYS ==================== */}
-          {activeTab === "stays" && (
-            <div>
-              {/* Active / Archived Sub-Filter */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  marginBottom: 18,
-                }}
-              >
-                <button
-                  onClick={() => setStayFilter("active")}
-                  style={
-                    stayFilter === "active"
-                      ? filterPillActive
-                      : filterPillInactive
-                  }
-                >
-                  Active ({activeStays.length})
-                </button>
-                <button
-                  onClick={() => setStayFilter("archived")}
-                  style={
-                    stayFilter === "archived"
-                      ? filterPillActive
-                      : filterPillInactive
-                  }
-                >
-                  Archived ({archivedStays.length})
-                </button>
-              </div>
-
-              {visibleStays.length === 0 ? (
-                <div
-                  style={{
-                    background: "#fff",
-                    border: "1px solid #e6e1d8",
-                    borderRadius: 14,
-                    padding: "40px 24px",
-                    textAlign: "center",
-                    color: "#777",
-                  }}
-                >
-                  {stayFilter === "archived"
-                    ? "No archived stays. Archived properties appear here and can be restored anytime."
-                    : "No active stays yet."}
-                </div>
-              ) : (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(290px, 1fr))",
-                    gap: 18,
-                  }}
-                >
-                  {visibleStays.map((stay) => {
-                    const isArchived = stay.isActive === false;
-                    return (
-                      <div
-                        key={stay.id}
-                        style={{
-                          background: "#fff",
-                          border: "1px solid #e6e1d8",
-                          borderRadius: 14,
-                          overflow: "hidden",
-                          display: "flex",
-                          flexDirection: "column",
-                          opacity: isArchived ? 0.85 : 1,
-                        }}
-                      >
-                        <div style={{ position: "relative" }}>
-                          <img
-                            src={stay.image}
-                            alt={stay.title}
-                            style={{
-                              width: "100%",
-                              height: 165,
-                              objectFit: "cover",
-                              background: "#f2eee8",
-                              filter: isArchived ? "grayscale(35%)" : "none",
-                            }}
-                          />
-                          {isArchived ? (
-                            <span style={cardOverlayBadgeMuted}>Archived</span>
-                          ) : stay.badge ? (
-                            <span
-                              style={
-                                stay.badge.toLowerCase() === "new"
-                                  ? cardOverlayBadgeAccent
-                                  : cardOverlayBadgeLight
-                              }
-                            >
-                              {stay.badge}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div
-                          style={{
-                            padding: 16,
-                            flex: 1,
-                            display: "flex",
-                            flexDirection: "column",
-                            justifyContent: "space-between",
-                            gap: 12,
-                          }}
-                        >
-                          <div>
-                            <small style={{ color: "#c85a32", fontWeight: 600 }}>
-                              {stay.category} · {stay.location}
-                            </small>
-                            <h4 style={{ margin: "4px 0 6px" }}>{stay.title}</h4>
-                            <div style={{ fontSize: 14, color: "#444" }}>
-                              <strong>${stay.priceUSD}/night</strong> ·{" "}
-                              {stay.maxGuests} guests · {stay.bedrooms} bd
-                            </div>
-                          </div>
-                          <div style={{ display: "flex", gap: 8 }}>
-                            <button
-                              onClick={() => openEditStay(stay)}
-                              style={{
-                                ...btnSecondary,
-                                flex: 1,
-                                padding: "8px 12px",
-                              }}
-                            >
-                              Edit
-                            </button>
-                            {isArchived ? (
-                              <button
-                                onClick={() => handleRestoreStay(stay)}
-                                style={{ ...btnRestore, padding: "8px 14px" }}
-                              >
-                                Restore
-                              </button>
-                            ) : (
-                              <button
-                                onClick={() => handleArchiveStay(stay)}
-                                style={{ ...btnDanger, padding: "8px 12px" }}
-                              >
-                                Archive
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* ==================== TAB 4: USERS ==================== */}
-          {activeTab === "users" && (
-            <div
-              style={{
-                overflowX: "auto",
-                background: "#fff",
-                border: "1px solid #e6e1d8",
-                borderRadius: 14,
-              }}
-            >
-              <table style={tableStyle}>
-                <thead>
-                  <tr>
-                    <th style={thStyle}>ID</th>
-                    <th style={thStyle}>Name</th>
-                    <th style={thStyle}>Email</th>
-                    <th style={thStyle}>Role</th>
-                    <th style={thStyle}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td style={tdStyle}>#{u.id}</td>
-                      <td style={tdStyle}>
-                        <strong>{u.name}</strong>
-                      </td>
-                      <td style={tdStyle}>{u.email}</td>
-                      <td style={tdStyle}>
-                        <span
-                          style={{
-                            ...badgeStyle,
-                            background:
-                              u.role === "admin" ? "#fce8e1" : "#f1efe9",
-                            color: u.role === "admin" ? "#c85a32" : "#555",
-                          }}
-                        >
-                          {u.role}
-                        </span>
-                      </td>
-                      <td style={tdStyle}>
-                        {u.id === user.id ? (
-                          <small style={{ color: "#888" }}>Current account</small>
-                        ) : (
-                          <button
-                            onClick={() => handleToggleRole(u)}
-                            style={btnSmall}
-                          >
-                            {u.role === "admin" ? "Remove Admin" : "Make Admin"}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      )}
+            )}
+          </>
+        )}
+      </div>
 
       {/* ==================== ADD / EDIT STAY MODAL ==================== */}
       {showStayModal && (
@@ -877,6 +1239,7 @@ export default function AdminDashboard() {
                 {editingStayId ? "Edit Stay" : "Add New Stay"}
               </h3>
               <button
+                type="button"
                 onClick={() => setShowStayModal(false)}
                 style={{
                   background: "none",
@@ -890,7 +1253,11 @@ export default function AdminDashboard() {
             </div>
             <form
               onSubmit={handleSaveStay}
-              style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 12,
+              }}
             >
               <label style={labelStyle}>
                 Title *
@@ -985,88 +1352,216 @@ export default function AdminDashboard() {
                 />
               </label>
 
-              {/* COVER + 2 GALLERY PHOTOS */}
-              <div style={sectionDivider}>Photos (Cover + 2 Gallery)</div>
-              <label style={{ ...labelStyle, gridColumn: "1 / -1" }}>
-                Cover Image URL (Photo 1)
-                <input
-                  placeholder="https://images.unsplash.com/..."
-                  value={stayForm.image}
-                  onChange={(e) =>
-                    setStayForm({ ...stayForm, image: e.target.value })
-                  }
-                  style={inputFull}
-                />
-              </label>
-              <label style={{ ...labelStyle, gridColumn: "1 / -1" }}>
-                Gallery Photo 2 URL
-                <input
-                  placeholder="https://images.unsplash.com/..."
-                  value={stayForm.gallery2}
-                  onChange={(e) =>
-                    setStayForm({ ...stayForm, gallery2: e.target.value })
-                  }
-                  style={inputFull}
-                />
-              </label>
-              <label style={{ ...labelStyle, gridColumn: "1 / -1" }}>
-                Gallery Photo 3 URL
-                <input
-                  placeholder="https://images.unsplash.com/..."
-                  value={stayForm.gallery3}
-                  onChange={(e) =>
-                    setStayForm({ ...stayForm, gallery3: e.target.value })
-                  }
-                  style={inputFull}
-                />
-              </label>
+              {/* CLOUDINARY DRAG-AND-DROP PHOTO MANAGER (UP TO 8 PHOTOS) */}
+              <div style={sectionDivider}>
+                Property Photos ({stayForm.photos.length} / {MAX_STAY_PHOTOS}) ·
+                Photo #1 is Cover
+              </div>
 
-              {/* LIVE 3-PHOTO PREVIEW STRIP */}
-              <div
-                style={{
-                  gridColumn: "1 / -1",
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, 1fr)",
-                  gap: 8,
-                }}
-              >
-                {[stayForm.image, stayForm.gallery2, stayForm.gallery3].map(
-                  (url, idx) =>
-                    url?.trim() ? (
-                      <img
-                        key={idx}
-                        src={url.trim()}
-                        alt={`Preview ${idx + 1}`}
+              <div style={{ gridColumn: "1 / -1" }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  style={{ display: "none" }}
+                  onChange={(e) => handlePhotoFiles(e.target.files)}
+                />
+
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (!uploadingPhotos) fileInputRef.current?.click();
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      (e.key === "Enter" || e.key === " ") &&
+                      !uploadingPhotos
+                    ) {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragActive(true);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragActive(false);
+                  }}
+                  onDrop={handleDropPhotos}
+                  style={{
+                    ...dropzoneStyle,
+                    borderColor: dragActive ? "#c85a32" : "#d5cfc4",
+                    background: dragActive ? "rgba(200,90,50,0.06)" : "#faf8f5",
+                    opacity:
+                      uploadingPhotos ||
+                      stayForm.photos.length >= MAX_STAY_PHOTOS
+                        ? 0.65
+                        : 1,
+                  }}
+                >
+                  <strong style={{ fontSize: 13, color: "#1e1e1e" }}>
+                    {uploadingPhotos
+                      ? uploadProgressText || "Uploading to Cloudinary..."
+                      : stayForm.photos.length >= MAX_STAY_PHOTOS
+                      ? `Maximum ${MAX_STAY_PHOTOS} photos added`
+                      : "Drag & drop stay photos here, or click to browse"}
+                  </strong>
+                  <span style={{ fontSize: 12, color: "#777" }}>
+                    {CLOUDINARY_READY
+                      ? `JPG, PNG, or WebP · Up to 8 MB each · ${
+                          MAX_STAY_PHOTOS - stayForm.photos.length
+                        } slots left`
+                      : "Add VITE_CLOUDINARY_CLOUD_NAME & VITE_CLOUDINARY_UPLOAD_PRESET in .env to enable direct uploads"}
+                  </span>
+                </div>
+
+                {/* Fallback URL paste bar */}
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <input
+                    type="url"
+                    placeholder="Or paste an image URL (https://...)"
+                    value={manualPhotoUrl}
+                    onChange={(e) => setManualPhotoUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddManualUrl();
+                      }
+                    }}
+                    style={{ ...inputFull, marginTop: 0, flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualUrl}
+                    style={{
+                      ...btnSecondary,
+                      borderRadius: 8,
+                      padding: "8px 14px",
+                      fontSize: 13,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    + Add URL
+                  </button>
+                </div>
+
+                {uploadError && (
+                  <p
+                    style={{
+                      margin: "8px 0 0",
+                      color: "#b91c1c",
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {uploadError}
+                  </p>
+                )}
+
+                {/* Uploaded Photo Previews with Cover / Reorder / Remove */}
+                {stayForm.photos.length > 0 && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns:
+                        "repeat(auto-fill, minmax(125px, 1fr))",
+                      gap: 10,
+                      marginTop: 12,
+                    }}
+                  >
+                    {stayForm.photos.map((url, idx) => (
+                      <div
+                        key={`${url}-${idx}`}
                         style={{
-                          width: "100%",
-                          height: 72,
-                          objectFit: "cover",
-                          borderRadius: 8,
+                          position: "relative",
+                          borderRadius: 10,
+                          overflow: "hidden",
                           border:
                             idx === 0
                               ? "2px solid #c85a32"
                               : "1px solid #e6e1d8",
                           background: "#f2eee8",
                         }}
-                      />
-                    ) : (
-                      <div
-                        key={idx}
-                        style={{
-                          height: 72,
-                          borderRadius: 8,
-                          border: "1px dashed #d5cfc4",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          fontSize: 11,
-                          color: "#888",
-                          background: "#faf8f5",
-                        }}
                       >
-                        {idx === 0 ? "Cover" : `Photo ${idx + 1}`}
+                        <img
+                          src={url}
+                          alt={`Stay photo ${idx + 1}`}
+                          style={{
+                            width: "100%",
+                            height: 86,
+                            objectFit: "cover",
+                            display: "block",
+                          }}
+                        />
+
+                        {idx === 0 && (
+                          <span style={photoCoverTag}>Cover</span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePhoto(idx)}
+                          aria-label={`Remove photo ${idx + 1}`}
+                          style={photoDeleteBtn}
+                        >
+                          ×
+                        </button>
+
+                        <div style={photoCardControls}>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMovePhoto(idx, -1)}
+                            style={photoMiniBtn}
+                            title="Move left"
+                          >
+                            ←
+                          </button>
+                          {idx !== 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleSetCoverPhoto(idx)}
+                              style={{ ...photoMiniBtn, flex: 1 }}
+                            >
+                              Make Cover
+                            </button>
+                          ) : (
+                            <span
+                              style={{
+                                flex: 1,
+                                textAlign: "center",
+                                fontSize: 10,
+                                fontWeight: 700,
+                                color: "#c85a32",
+                              }}
+                            >
+                              Primary
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={idx === stayForm.photos.length - 1}
+                            onClick={() => handleMovePhoto(idx, 1)}
+                            style={photoMiniBtn}
+                            title="Move right"
+                          >
+                            →
+                          </button>
+                        </div>
                       </div>
-                    )
+                    ))}
+                  </div>
                 )}
               </div>
 
@@ -1156,7 +1651,9 @@ export default function AdminDashboard() {
               </label>
 
               {/* MAP COORDINATES */}
-              <div style={sectionDivider}>Neighborhood &amp; Map Coordinates</div>
+              <div style={sectionDivider}>
+                Neighborhood &amp; Map Coordinates
+              </div>
               <label style={labelStyle}>
                 Latitude
                 <input
@@ -1205,8 +1702,19 @@ export default function AdminDashboard() {
                 >
                   Cancel
                 </button>
-                <button type="submit" disabled={saving} style={btnPrimary}>
-                  {saving
+                <button
+                  type="submit"
+                  disabled={saving || uploadingPhotos}
+                  style={{
+                    ...btnPrimary,
+                    opacity: saving || uploadingPhotos ? 0.6 : 1,
+                    cursor:
+                      saving || uploadingPhotos ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {uploadingPhotos
+                    ? "Uploading Photos..."
+                    : saving
                     ? "Saving..."
                     : editingStayId
                     ? "Save Changes"
@@ -1217,7 +1725,7 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -1238,6 +1746,43 @@ const statLabel = {
   color: "#777",
 };
 const statValue = { fontSize: 28, color: "#1e1e1e" };
+const bookingsToolbar = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 12,
+  marginBottom: 16,
+  padding: 14,
+  background: "#fff",
+  border: "1px solid #e6e1d8",
+  borderRadius: 14,
+};
+const bookingsSearchWrap = {
+  position: "relative",
+  display: "flex",
+  alignItems: "center",
+};
+const bookingsSearchInput = {
+  width: "100%",
+  padding: "10px 36px 10px 14px",
+  border: "1px solid #d5cfc4",
+  borderRadius: 10,
+  fontSize: 14,
+  outline: "none",
+  background: "#faf8f5",
+};
+const bookingsClearBtn = {
+  position: "absolute",
+  right: 10,
+  width: 24,
+  height: 24,
+  borderRadius: "50%",
+  border: "none",
+  background: "#e6e1d8",
+  color: "#333",
+  cursor: "pointer",
+  fontSize: 15,
+  lineHeight: 1,
+};
 const tableStyle = { width: "100%", borderCollapse: "collapse", fontSize: 14 };
 const thStyle = {
   textAlign: "left",
@@ -1307,6 +1852,75 @@ const cardOverlayBadgeMuted = {
   ...cardOverlayBadgeBase,
   background: "rgba(30,30,30,0.8)",
   color: "#fff",
+};
+const cardPhotoCountBadge = {
+  position: "absolute",
+  bottom: 8,
+  right: 8,
+  padding: "3px 8px",
+  borderRadius: 999,
+  fontSize: 11,
+  fontWeight: 600,
+  background: "rgba(20,20,20,0.72)",
+  color: "#fff",
+};
+const dropzoneStyle = {
+  border: "2px dashed #d5cfc4",
+  borderRadius: 12,
+  padding: "20px 16px",
+  textAlign: "center",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: 4,
+  cursor: "pointer",
+  transition: "border-color 0.15s ease, background 0.15s ease",
+};
+const photoCoverTag = {
+  position: "absolute",
+  top: 6,
+  left: 6,
+  padding: "2px 7px",
+  borderRadius: 999,
+  background: "#c85a32",
+  color: "#fff",
+  fontSize: 10,
+  fontWeight: 700,
+};
+const photoDeleteBtn = {
+  position: "absolute",
+  top: 6,
+  right: 6,
+  width: 22,
+  height: 22,
+  borderRadius: "50%",
+  border: "none",
+  background: "rgba(20,20,20,0.78)",
+  color: "#fff",
+  fontSize: 14,
+  lineHeight: 1,
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+};
+const photoCardControls = {
+  display: "flex",
+  alignItems: "center",
+  gap: 4,
+  padding: 5,
+  background: "#fff",
+  borderTop: "1px solid #f0ece4",
+};
+const photoMiniBtn = {
+  border: "1px solid #e0dad0",
+  background: "#faf8f5",
+  color: "#333",
+  borderRadius: 6,
+  padding: "3px 6px",
+  fontSize: 10,
+  fontWeight: 600,
+  cursor: "pointer",
 };
 const btnPrimary = {
   padding: "10px 18px",
@@ -1403,7 +2017,7 @@ const modalCard = {
   borderRadius: 16,
   padding: 24,
   width: "100%",
-  maxWidth: 640,
+  maxWidth: 660,
   maxHeight: "90vh",
   overflowY: "auto",
 };

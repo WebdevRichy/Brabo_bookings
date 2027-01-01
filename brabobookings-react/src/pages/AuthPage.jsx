@@ -1,18 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { useBooking } from "../context/BookingContext";
 import { GoogleLogin } from "@react-oauth/google";
 
+
 export default function AuthPage() {
-  const {
-    user,
-    registerUser,
-    loginUser,
-    loginWithGoogle,
-    logoutUser,
-    currency,
-    setCurrency,
-  } = useBooking();
+  const { user, registerUser, loginUser, loginWithGoogle } = useBooking();
   const navigate = useNavigate();
 
   const [isRegister, setIsRegister] = useState(true);
@@ -51,6 +44,7 @@ export default function AuthPage() {
           email: email.trim(),
           password,
           whatsapp: whatsapp.trim(),
+          preferences: { homeCity },
         });
       } else {
         await loginUser({
@@ -67,63 +61,7 @@ export default function AuthPage() {
   };
 
   if (user) {
-    return (
-      <section className="page-section">
-        <div className="container" style={{ maxWidth: "620px" }}>
-          <div className="checkout-card">
-            <p className="eyebrow">{user.tier || "Atelier Member"}</p>
-            <h1 className="detail-title">{user.name}</h1>
-            <p className="drawer-stay-meta">
-              {user.email}
-              {user.whatsapp ? ` · ${user.whatsapp}` : ""}
-            </p>
-
-            <div className="summary-card">
-              <div className="summary-row">
-                <span>Preferred Billing Currency</span>
-                <div className="currency-pill">
-                  <button
-                    type="button"
-                    className={currency === "USD" ? "active" : ""}
-                    onClick={() => setCurrency("USD")}
-                  >
-                    USD
-                  </button>
-                  <button
-                    type="button"
-                    className={currency === "EUR" ? "active" : ""}
-                    onClick={() => setCurrency("EUR")}
-                  >
-                    EUR
-                  </button>
-                </div>
-              </div>
-              <div className="summary-row">
-                <span>Concierge Fast-Track</span>
-                <strong>Enabled</strong>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => navigate("/trips")}
-              >
-                View My Trips
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={logoutUser}
-              >
-                Sign Out
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-    );
+    return <Navigate to="/profile" replace />;
   }
 
   return (

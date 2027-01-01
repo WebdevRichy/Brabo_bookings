@@ -1,9 +1,19 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { formatPrice } from "../data/staysData";
 import { useBooking } from "../context/BookingContext";
+import { api } from "../api";
 import { buildConciergeUrl } from "../utils/whatsapp";
 import StayMap from "../components/StayMap";
+import PhotoLightbox from "../components/PhotoLightbox";
+import AvailabilityCalendar, {
+  addDaysISO,
+  findNextAvailableRange,
+  formatShortDate,
+  getTodayISO,
+  rangeHasConflict,
+} from "../components/AvailabilityCalendar";
+import "../styles/stayBookingExtras.css";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
   .replace(/\/+$/, "")
@@ -12,6 +22,7 @@ const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:5050")
 export default function StayDetailPage() {
   const { slug } = useParams();
   const navigate = useNavigate();
+  const calendarSectionRef = useRef(null);
 
   const {
     stays,
@@ -35,6 +46,11 @@ export default function StayDetailPage() {
 
   const stay = stays.find((item) => item.slug === slug);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  // Live booked dates from Neon
+  const [bookedRanges, setBookedRanges] = useState([]);
+  const [bookedDatesLoading, setBookedDatesLoading] = useState(false);
 
   // Dynamic Guest Reviews state
   const [reviewsList, setReviewsList] = useState([]);
@@ -60,12 +76,26 @@ export default function StayDetailPage() {
     }
   }, []);
 
+  const fetchBookedDates = useCallback(async (stayId) => {
+    setBookedDatesLoading(true);
+    try {
+      const data = await api.getBookedDates(stayId);
+      setBookedRanges(Array.isArray(data) ? data : []);
+    } catch {
+      setBookedRanges([]);
+    } finally {
+      setBookedDatesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     setActivePhotoIndex(0);
+    setLightboxOpen(false);
     if (stay?.id) {
       fetchReviews(stay.id);
+      fetchBookedDates(stay.id);
     }
-  }, [stay?.id, fetchReviews]);
+  }, [stay?.id, fetchReviews, fetchBookedDates]);
 
   // Pre-fill form if the signed-in user already reviewed this stay
   const myExistingReview = user
@@ -187,15 +217,40 @@ export default function StayDetailPage() {
   const estimatedTotal = preTax + serviceFee;
   const fourWaySplit = Math.round(estimatedTotal / 4);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayISO();
+  const minCheckOut = checkIn ? addDaysISO(checkIn, 1) : addDaysISO(todayStr, 1);
 
-  const getNextDay = (dateStr) => {
-    const d = new Date(dateStr);
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().slice(0, 10);
+  const hasDateConflict = rangeHasConflict(checkIn, checkOut, bookedRanges);
+
+  const scrollToCalendar = () => {
+    calendarSectionRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
   };
 
-  const minCheckOut = checkIn ? getNextDay(checkIn) : getNextDay(todayStr);
+  const handleSelectCalendarRange = (nextIn, nextOut) => {
+    setCheckIn(nextIn);
+    setCheckOut(nextOut);
+    setToastMessage(
+      `Dates updated: ${formatShortDate(nextIn)} → ${formatShortDate(nextOut)}`
+    );
+  };
+
+  const handleFindNextAvailable = () => {
+    const nextOpen = findNextAvailableRange(bookedRanges, nights, todayStr);
+    if (nextOpen) {
+      setCheckIn(nextOpen.checkIn);
+      setCheckOut(nextOpen.checkOut);
+      setToastMessage(
+        `Jumped to next open dates: ${formatShortDate(
+          nextOpen.checkIn
+        )} → ${formatShortDate(nextOpen.checkOut)}`
+      );
+    } else {
+      setToastMessage("No open window found in the next 6 months.");
+    }
+  };
 
   const stayConciergeUrl = buildConciergeUrl(
     [
@@ -216,7 +271,7 @@ export default function StayDetailPage() {
   );
 
   return (
-    <section className="page-section">
+    <section className="page-section stay-detail-page">
       <div className="container">
         {/* Breadcrumb & Actions */}
         <div className="detail-topbar">
@@ -250,10 +305,32 @@ export default function StayDetailPage() {
           </p>
         </div>
 
-        {/* GALLERY */}
+        {/* GALLERY WITH LIGHTBOX TRIGGER */}
         <div className="detail-gallery">
-          <div className="detail-main-photo">
+          <div
+            className="detail-main-photo detail-main-photo--interactive"
+            onClick={() => setLightboxOpen(true)}
+            role="button"
+            tabIndex={0}
+            aria-label="Open full-screen photo gallery"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setLightboxOpen(true);
+              }
+            }}
+          >
             <img src={photos[activePhotoIndex]} alt={stay.title} />
+            <button
+              type="button"
+              className="gallery-expand-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxOpen(true);
+              }}
+            >
+              View {photos.length > 1 ? `all ${photos.length} photos` : "photo"} ⤢
+            </button>
           </div>
           <div className="detail-thumbs">
             {photos.map((photoUrl, idx) => (
@@ -315,6 +392,21 @@ export default function StayDetailPage() {
               </div>
             </div>
 
+            {/* VISUAL AVAILABILITY CALENDAR */}
+            <div
+              className="detail-block"
+              ref={calendarSectionRef}
+              style={{ scrollMarginTop: "96px" }}
+            >
+              <AvailabilityCalendar
+                checkIn={checkIn}
+                checkOut={checkOut}
+                bookedRanges={bookedRanges}
+                loading={bookedDatesLoading}
+                onSelectRange={handleSelectCalendarRange}
+              />
+            </div>
+
             {/* INTERACTIVE MAP */}
             {stay.coords && (
               <div className="detail-block">
@@ -325,6 +417,71 @@ export default function StayDetailPage() {
                 />
               </div>
             )}
+
+            {/* THINGS TO KNOW (HOUSE RULES, FIELD NOTES & CANCELLATION) */}
+            <div className="detail-block">
+              <h2 className="detail-block-heading">Things to Know</h2>
+              <div className="things-grid">
+                <div className="things-card">
+                  <h3>House Rules</h3>
+                  <ul className="things-list">
+                    <li>
+                      <strong>Check-in:</strong> After 3:00 PM ·{" "}
+                      <strong>Check-out:</strong> Before 11:00 AM
+                    </li>
+                    <li>
+                      <strong>Max occupancy:</strong> {stay.maxGuests}{" "}
+                      {stay.maxGuests === 1 ? "guest" : "guests"} (no
+                      unregistered overnight visitors)
+                    </li>
+                    <li>
+                      <strong>Quiet hours:</strong> 10:00 PM – 8:00 AM · No
+                      indoor smoking or commercial parties
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="things-card">
+                  <h3>Good to Know</h3>
+                  <ul className="things-list">
+                    <li>
+                      <strong>Infrastructure:</strong> Field-verified{" "}
+                      {stay.wifiMbps || "high-speed Wi-Fi"} with{" "}
+                      {stay.powerBackup || "24/7 backup power"}
+                    </li>
+                    <li>
+                      <strong>Arrival transfers:</strong> Add Zero-Friction
+                      Airport Pickup (+
+                      {formatPrice(stay.arrivalAddonUSD || 150, currency)}) at
+                      checkout
+                    </li>
+                    <li>
+                      <strong>Concierge desk:</strong> Direct WhatsApp support
+                      from booking confirmation through check-out
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="things-card">
+                  <h3>Cancellation &amp; Split-Pay</h3>
+                  <ul className="things-list">
+                    <li>
+                      <strong>Flexible rescheduling:</strong> 0% date-change
+                      fees up to 7 days before arrival
+                    </li>
+                    <li>
+                      <strong>Free cancellation:</strong> Full refund when
+                      cancelled at least 7 days prior to check-in
+                    </li>
+                    <li>
+                      <strong>48h Group Hold:</strong> Locks the sanctuary while
+                      friends pay their shares; incomplete holds release
+                      automatically
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
 
             {/* GUEST REVIEWS */}
             <div className="detail-block">
@@ -384,7 +541,11 @@ export default function StayDetailPage() {
                     </strong>
 
                     <div
-                      style={{ display: "flex", alignItems: "center", gap: "0.2rem" }}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "0.2rem",
+                      }}
                       aria-label="Star rating"
                     >
                       {[1, 2, 3, 4, 5].map((star) => {
@@ -658,7 +819,7 @@ export default function StayDetailPage() {
                     const nextIn = e.target.value;
                     setCheckIn(nextIn);
                     if (nextIn && checkOut <= nextIn) {
-                      setCheckOut(getNextDay(nextIn));
+                      setCheckOut(addDaysISO(nextIn, 1));
                     }
                   }}
                 />
@@ -690,6 +851,29 @@ export default function StayDetailPage() {
                 </select>
               </div>
             </div>
+
+            {hasDateConflict && (
+              <div className="booking-conflict-box">
+                <strong>Selected dates are unavailable.</strong> Those nights
+                overlap an existing reservation on this sanctuary.
+                <div className="booking-conflict-actions">
+                  <button
+                    type="button"
+                    className="booking-conflict-btn"
+                    onClick={handleFindNextAvailable}
+                  >
+                    Find Next Open Dates
+                  </button>
+                  <button
+                    type="button"
+                    className="booking-conflict-btn"
+                    onClick={scrollToCalendar}
+                  >
+                    View Calendar
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="summary-card" style={{ marginTop: "1rem" }}>
               <div className="summary-row">
@@ -730,10 +914,17 @@ export default function StayDetailPage() {
             <button
               type="button"
               className="btn-primary"
-              style={{ width: "100%" }}
+              disabled={hasDateConflict}
+              style={{
+                width: "100%",
+                opacity: hasDateConflict ? 0.55 : 1,
+                cursor: hasDateConflict ? "not-allowed" : "pointer",
+              }}
               onClick={() => navigate(`/checkout/${stay.slug}`)}
             >
-              Continue to Checkout →
+              {hasDateConflict
+                ? "Choose Open Dates to Continue"
+                : "Continue to Checkout →"}
             </button>
 
             <a
@@ -760,10 +951,55 @@ export default function StayDetailPage() {
                 marginTop: "0.75rem",
               }}
             >
-              0% rescheduling fees · 48h group split-pay available
+              Free cancellation up to 7 days prior · 48h group split-pay available
             </p>
           </aside>
         </div>
+      </div>
+
+      {/* FULL-SCREEN PHOTO LIGHTBOX */}
+      <PhotoLightbox
+        photos={photos}
+        title={stay.title}
+        isOpen={lightboxOpen}
+        activeIndex={activePhotoIndex}
+        onChangeIndex={setActivePhotoIndex}
+        onClose={() => setLightboxOpen(false)}
+      />
+
+      {/* STICKY MOBILE RESERVE BAR */}
+      <div className="mobile-reserve-bar" role="region" aria-label="Quick reserve">
+        <button
+          type="button"
+          className="mobile-reserve-info"
+          onClick={scrollToCalendar}
+        >
+          <strong className="mobile-reserve-price">
+            {formatPrice(estimatedTotal, currency)}{" "}
+            <span>· {nights}n total</span>
+          </strong>
+          <span className="mobile-reserve-dates">
+            {hasDateConflict
+              ? "Dates unavailable · Tap to change"
+              : `${formatShortDate(checkIn)} → ${formatShortDate(
+                  checkOut
+                )} · Edit dates`}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className="btn-primary mobile-reserve-cta"
+          onClick={() => {
+            if (hasDateConflict) {
+              scrollToCalendar();
+            } else {
+              navigate(`/checkout/${stay.slug}`);
+            }
+          }}
+        >
+          {hasDateConflict ? "Pick Dates" : "Reserve →"}
+        </button>
       </div>
     </section>
   );

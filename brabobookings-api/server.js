@@ -154,10 +154,34 @@ app.get("/api/stays", async (req, res) => {
       category = "All",
       maxPrice = 2000,
       minGuests = 1,
+      checkIn = "",
+      checkOut = "",
     } = req.query;
-    const result = await pool.query(
-      "SELECT * FROM stays WHERE is_active = true ORDER BY id DESC"
-    );
+
+    let result;
+    if (checkIn && checkOut && checkOut > checkIn) {
+      result = await pool.query(
+        `SELECT * FROM stays s
+         WHERE s.is_active = true
+           AND NOT EXISTS (
+             SELECT 1 FROM bookings b
+             WHERE b.stay_id = s.id
+               AND (
+                 b.status = 'confirmed'
+                 OR (b.status = 'group_hold' AND (b.hold_expires_at IS NULL OR b.hold_expires_at > NOW()))
+               )
+               AND b.check_in < $2::date
+               AND b.check_out > $1::date
+           )
+         ORDER BY s.id DESC`,
+        [checkIn, checkOut]
+      );
+    } else {
+      result = await pool.query(
+        "SELECT * FROM stays WHERE is_active = true ORDER BY id DESC"
+      );
+    }
+
     let stays = result.rows.map(formatStay);
 
     const q = query.trim().toLowerCase();
@@ -182,6 +206,32 @@ app.get("/api/stays", async (req, res) => {
     });
 
     res.json(stays);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Return stay IDs already booked/held for a given date range (MUST stay before /api/stays/:slug)
+app.get("/api/stays/unavailable", async (req, res) => {
+  try {
+    const { checkIn, checkOut } = req.query;
+    if (!checkIn || !checkOut || checkOut <= checkIn) {
+      return res.json([]);
+    }
+
+    const result = await pool.query(
+      `SELECT DISTINCT stay_id
+       FROM bookings
+       WHERE (
+         status = 'confirmed'
+         OR (status = 'group_hold' AND (hold_expires_at IS NULL OR hold_expires_at > NOW()))
+       )
+         AND check_in < $2::date
+         AND check_out > $1::date`,
+      [checkIn, checkOut]
+    );
+
+    res.json(result.rows.map((r) => Number(r.stay_id)));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -394,24 +444,52 @@ app.delete("/api/stays/:id/reviews/:reviewId", requireAuth, async (req, res) => 
 // ==================== 3. AUTH ROUTES ====================
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const { name, email, password, whatsapp = "" } = req.body;
+    const {
+      name,
+      email,
+      password,
+      whatsapp = "",
+      preferences = {},
+    } = req.body;
     if (!name || !email || !password) {
       return res
         .status(400)
         .json({ error: "Name, email, and password are required." });
     }
 
+    const safePrefs =
+      preferences && typeof preferences === "object" && !Array.isArray(preferences)
+        ? preferences
+        : {};
+
     const passwordHash = await bcrypt.hash(password, 10);
     const result = await pool.query(
-      `INSERT INTO users (name, email, password_hash, whatsapp)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO users (name, email, password_hash, whatsapp, preferences)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
        RETURNING id, name, email, role, whatsapp, preferences, created_at`,
-      [name, email.toLowerCase(), passwordHash, whatsapp]
+      [
+        name,
+        email.toLowerCase(),
+        passwordHash,
+        whatsapp,
+        JSON.stringify(safePrefs),
+      ]
     );
 
-    const user = result.rows[0];
+    const row = result.rows[0];
+    const user = {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      role: row.role || "user",
+      whatsapp: row.whatsapp || "",
+      preferences: row.preferences || {},
+      createdAt: row.created_at,
+      authProvider: "email",
+    };
+
     const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role || "user" },
+      { userId: user.id, email: user.email, role: user.role },
       JWT_SECRET,
       { expiresIn: "7d" }
     );
@@ -463,8 +541,10 @@ app.post("/api/auth/login", async (req, res) => {
         name: user.name,
         email: user.email,
         role,
-        whatsapp: user.whatsapp,
-        preferences: user.preferences,
+        whatsapp: user.whatsapp || "",
+        preferences: user.preferences || {},
+        createdAt: user.created_at,
+        authProvider: "email",
       },
       token,
     });
@@ -496,11 +576,11 @@ app.post("/api/auth/google", async (req, res) => {
     const name = payload.name || email.split("@")[0];
 
     const result = await pool.query(
-      "SELECT id, name, email, role, whatsapp, preferences FROM users WHERE email = $1",
+      "SELECT id, name, email, role, whatsapp, preferences, created_at FROM users WHERE email = $1",
       [email]
     );
 
-    let user;
+    let row;
     if (mode === "login") {
       if (result.rows.length === 0) {
         return res.status(404).json({
@@ -508,7 +588,7 @@ app.post("/api/auth/google", async (req, res) => {
             "No account found for this Google email. Please switch to Sign Up first.",
         });
       }
-      user = result.rows[0];
+      row = result.rows[0];
     } else {
       if (result.rows.length > 0) {
         return res.status(409).json({
@@ -519,25 +599,197 @@ app.post("/api/auth/google", async (req, res) => {
       const insertRes = await pool.query(
         `INSERT INTO users (name, email, password_hash, whatsapp)
          VALUES ($1, $2, $3, $4)
-         RETURNING id, name, email, role, whatsapp, preferences`,
+         RETURNING id, name, email, role, whatsapp, preferences, created_at`,
         [name, email, "GOOGLE_OAUTH_USER", ""]
       );
-      user = insertRes.rows[0];
+      row = insertRes.rows[0];
     }
 
-    const role = user.role || "user";
+    const role = row.role || "user";
     const token = jwt.sign(
-      { userId: user.id, email: user.email, role },
+      { userId: row.id, email: row.email, role },
       JWT_SECRET,
       { expiresIn: "7d" }
     );
 
-    res.json({ user: { ...user, role }, token });
+    res.json({
+      user: {
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        role,
+        whatsapp: row.whatsapp || "",
+        preferences: row.preferences || {},
+        createdAt: row.created_at,
+        authProvider: "google",
+      },
+      token,
+    });
   } catch (err) {
     console.error("Google auth error:", err.message);
     res
       .status(401)
       .json({ error: err.message || "Google sign-in verification failed." });
+  }
+});
+
+// ==================== 3b. TRAVELER PROFILE ROUTES ====================
+app.get("/api/me", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, name, email, role, whatsapp, preferences, created_at,
+              (password_hash = 'GOOGLE_OAUTH_USER') AS is_google
+       FROM users
+       WHERE id = $1`,
+      [req.user.userId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Account not found." });
+    }
+    const row = result.rows[0];
+    res.json({
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      role: row.role || "user",
+      whatsapp: row.whatsapp || "",
+      preferences: row.preferences || {},
+      createdAt: row.created_at,
+      authProvider: row.is_google ? "google" : "email",
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch("/api/me", requireAuth, async (req, res) => {
+  try {
+    const { name, whatsapp, preferences } = req.body;
+
+    if (name !== undefined && !String(name).trim()) {
+      return res.status(400).json({ error: "Name cannot be empty." });
+    }
+
+    const prefsJson =
+      preferences && typeof preferences === "object" && !Array.isArray(preferences)
+        ? JSON.stringify(preferences)
+        : null;
+
+    const result = await pool.query(
+      `UPDATE users
+       SET name = COALESCE($1, name),
+           whatsapp = COALESCE($2, whatsapp),
+           preferences = CASE
+             WHEN $3::jsonb IS NOT NULL
+               THEN COALESCE(preferences, '{}'::jsonb) || $3::jsonb
+             ELSE COALESCE(preferences, '{}'::jsonb)
+           END
+       WHERE id = $4
+       RETURNING id, name, email, role, whatsapp, preferences, created_at,
+                 (password_hash = 'GOOGLE_OAUTH_USER') AS is_google`,
+      [
+        name !== undefined ? String(name).trim() : null,
+        whatsapp !== undefined ? String(whatsapp).trim() : null,
+        prefsJson,
+        req.user.userId,
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Account not found." });
+    }
+
+    const row = result.rows[0];
+    res.json({
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      role: row.role || "user",
+      whatsapp: row.whatsapp || "",
+      preferences: row.preferences || {},
+      createdAt: row.created_at,
+      authProvider: row.is_google ? "google" : "email",
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch("/api/me/password", requireAuth, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    if (!currentPassword || !newPassword) {
+      return res
+        .status(400)
+        .json({ error: "Current password and new password are required." });
+    }
+    if (String(newPassword).length < 6) {
+      return res
+        .status(400)
+        .json({ error: "New password must be at least 6 characters." });
+    }
+
+    const userRes = await pool.query(
+      "SELECT password_hash FROM users WHERE id = $1",
+      [req.user.userId]
+    );
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({ error: "Account not found." });
+    }
+
+    const currentHash = userRes.rows[0].password_hash;
+    if (currentHash === "GOOGLE_OAUTH_USER") {
+      return res.status(400).json({
+        error:
+          "This account uses Google Sign-In and does not have a local password.",
+      });
+    }
+
+    const valid = await bcrypt.compare(currentPassword, currentHash);
+    if (!valid) {
+      return res.status(401).json({ error: "Current password is incorrect." });
+    }
+
+    const nextHash = await bcrypt.hash(newPassword, 10);
+    await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [
+      nextHash,
+      req.user.userId,
+    ]);
+
+    res.json({ updated: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/api/me/reviews", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT r.id, r.stay_id, r.rating, r.comment, r.created_at,
+              s.slug AS stay_slug, s.title AS stay_title,
+              s.location AS stay_location, s.image AS stay_image
+       FROM reviews r
+       JOIN stays s ON s.id = r.stay_id
+       WHERE r.user_id = $1
+       ORDER BY r.created_at DESC`,
+      [req.user.userId]
+    );
+
+    res.json(
+      result.rows.map((r) => ({
+        id: r.id,
+        stayId: r.stay_id,
+        staySlug: r.stay_slug,
+        stayTitle: r.stay_title,
+        stayLocation: r.stay_location,
+        stayImage: r.stay_image,
+        rating: r.rating,
+        comment: r.comment,
+        createdAt: r.created_at,
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

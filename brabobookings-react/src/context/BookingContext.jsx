@@ -27,7 +27,6 @@ const getOffsetDate = (daysFromToday) => {
 };
 
 export function BookingProvider({ children }) {
-  // Load last live Neon stays from cache immediately; fall back to STAYS_DATA only if API fails
   const [stays, setStays] = useState(() => {
     try {
       const cached = localStorage.getItem(KEYS.staysCache);
@@ -108,14 +107,20 @@ export function BookingProvider({ children }) {
     refreshStays();
   }, []);
 
-  // 2. Sync Trips & Wishlists from Neon whenever user is logged in
+  // 2. Sync Profile, Trips & Wishlists from Neon whenever user ID changes
   useEffect(() => {
-    if (!user || !localStorage.getItem(KEYS.token)) return;
+    if (!user?.id || !localStorage.getItem(KEYS.token)) return;
     let active = true;
 
-    Promise.all([api.getMyTrips(), api.getWishlist()])
-      .then(([tripsData, wishlistData]) => {
+    Promise.all([api.getProfile(), api.getMyTrips(), api.getWishlist()])
+      .then(([profileData, tripsData, wishlistData]) => {
         if (!active) return;
+        if (profileData?.id) {
+          setUser(profileData);
+          if (profileData.preferences?.preferredCurrency) {
+            setCurrency(profileData.preferences.preferredCurrency);
+          }
+        }
         if (Array.isArray(tripsData)) setSavedTrips(tripsData);
         if (Array.isArray(wishlistData)) setWishlistIds(wishlistData);
       })
@@ -126,7 +131,7 @@ export function BookingProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user?.id]);
 
   // 3. Persist state to localStorage
   useEffect(() => localStorage.setItem(KEYS.currency, currency), [currency]);
@@ -155,13 +160,20 @@ export function BookingProvider({ children }) {
     [checkIn, checkOut]
   );
 
-  // ==================== AUTH ACTIONS ====================
-  const registerUser = async ({ name, email, password, whatsapp = "" }) => {
+  // ==================== AUTH & PROFILE ACTIONS ====================
+  const registerUser = async ({
+    name,
+    email,
+    password,
+    whatsapp = "",
+    preferences = {},
+  }) => {
     const { user: newUser, token } = await api.register({
       name,
       email,
       password,
       whatsapp,
+      preferences,
     });
     localStorage.setItem(KEYS.token, token);
     setUser(newUser);
@@ -187,6 +199,21 @@ export function BookingProvider({ children }) {
         : `Welcome back, ${googleUser.name}`
     );
     return googleUser;
+  };
+
+  const updateProfile = async (payload) => {
+    const updatedUser = await api.updateProfile(payload);
+    setUser(updatedUser);
+    if (updatedUser.preferences?.preferredCurrency) {
+      setCurrency(updatedUser.preferences.preferredCurrency);
+    }
+    setToastMessage("Profile updated");
+    return updatedUser;
+  };
+
+  const changePassword = async ({ currentPassword, newPassword }) => {
+    await api.changePassword({ currentPassword, newPassword });
+    setToastMessage("Password updated successfully");
   };
 
   const logoutUser = () => {
@@ -242,12 +269,10 @@ export function BookingProvider({ children }) {
       addConfirmedTrip(confirmedTrip);
       return confirmedTrip;
     } catch (err) {
-      // Surface real backend rejections (e.g., 409 double-booked dates)
       if (err.message && !err.message.includes("Failed to fetch")) {
         throw err;
       }
 
-      // Fallback only if API server is actually offline
       const fallbackId = `BRB-${Math.floor(100000 + Math.random() * 900000)}`;
       const fallbackTrip = {
         ...bookingPayload,
@@ -303,6 +328,8 @@ export function BookingProvider({ children }) {
         registerUser,
         loginUser,
         loginWithGoogle,
+        updateProfile,
+        changePassword,
         logoutUser,
         savedTrips,
         addConfirmedTrip,
